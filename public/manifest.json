@@ -1,84 +1,21 @@
 {
-
-Copy path
-name
-:
-"Barbearia Nunes - Gestão"
-
-Copy path
-short_name
-:
-"Barbearia Nunes"
-
-Copy path
-description
-:
-"Sistema de gestão, PDV e financeiro da Barbearia Nunes"
-
-Copy path
-start_url
-:
-"/"
-
-Copy path
-display
-:
-"standalone"
-
-Copy path
-background_color
-:
-"#5A1824"
-
-Copy path
-theme_color
-:
-"#5A1824"
-
-Copy path
-
-icons
-:
-[
-
-Copy path
-
-0
-:
-{
-
-Copy path
-src
-:
-"/logo.png"
-
-Copy path
-sizes
-:
-"192x192"
-
-Copy path
-type
-:
-"image/png"
-
-Copy path
-
-1
-:
-{
-
-Copy path
-src
-:
-"/logo.png"
-
-Copy path
-sizes
-:
-"512x512"
-
-Copy path
-type
-:
-"image/png"
+  "name": "Barbearia Nunes - Gestão",
+  "short_name": "Barbearia Nunes",
+  "description": "Sistema de gestão, PDV e financeiro da Barbearia Nunes",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#5A1824",
+  "theme_color": "#5A1824",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

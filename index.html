@@ -9,6 +9,13 @@
     <link rel="apple-touch-icon" href="/logo.png" />
     <meta name="theme-color" content="#5A1824" />
   </head>
+  <script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js');
+    });
+  }
+</script>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>

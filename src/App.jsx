@@ -37,8 +37,11 @@ import {
   Clock,
   Receipt,
   MessageCircle,
-  SlidersHorizontal
+  SlidersHorizontal,
+  LogOut
 } from 'lucide-react';
+import { supabase } from './supabaseClient';
+import LoginScreen from './components/LoginScreen';
 
 // ============================================================================
 // LOGO OFICIAL DA BARBEARIA NUNES (IMAGEM ORIGINAL COM FALLBACK FIEL)
@@ -395,6 +398,51 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState(null);
+
+  // Autenticação e Perfil (admin vs barber)
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    const loadSession = async () => {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const user = sessionData?.session?.user;
+        if (user && mounted) {
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', user.id)
+            .single();
+          setCurrentUser({
+            id: user.id,
+            email: user.email,
+            name: profile?.name || user.email.split('@')[0],
+            role: profile?.role || 'barber',
+            commission_rate: profile?.commission_rate ?? 50,
+          });
+          if ((profile?.role || 'barber') === 'barber') {
+            setActiveTab('pdv');
+          }
+        }
+      } catch (err) {
+        console.error('Erro ao verificar sessão:', err);
+      } finally {
+        if (mounted) setAuthLoading(false);
+      }
+    };
+    loadSession();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    setCurrentUser(null);
+    setActiveTab('dashboard');
+  };
 
   // Estados do PDV Rápido
   const [cart, setCart] = useState([]);
@@ -810,35 +858,35 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       sales: prev.sales.map((s) =>
-        s.barberId === barberId && s.status === 'Pago' ? { ...s, commissionPaid: true } : s
-      ),
-    }));
-    showToast('Comissões pendentes marcadas como pagas!');
-  };
-
-  const handleResetDemo = () => {
-    setData(createInitialData());
-    setCart([]);
-    showToast('Dados de demonstração restaurados!');
-  };
-
-  // ==========================================================================
-  // HELPERS VISUAIS
-  // ==========================================================================
-
-  const getPaymentIcon = (method) => {
-    if (method === 'PIX') return <Smartphone className="w-4 h-4" />;
-    if (method === 'Crédito' || method === 'Débito') return <CreditCard className="w-4 h-4" />;
-    return <Banknote className="w-4 h-4" />;
-  };
+  const isAdmin = currentUser?.role === 'admin';
 
   const navItems = [
-    { id: 'dashboard', label: 'Visão Geral', icon: LayoutDashboard },
-    { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
-    { id: 'crm', label: 'Clientes (CRM)', icon: Users, badge: analytics.inactiveClientsCount },
-    { id: 'financeiro', label: 'Caixa & Financeiro', icon: Wallet },
-    { id: 'servicos', label: 'Serviços & Equipe', icon: Scissors },
-  ];
+    { id: 'dashboard', label: 'Visão Geral', icon: LayoutDashboard, adminOnly: true },
+    { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart, adminOnly: false },
+    { id: 'crm', label: 'Clientes (CRM)', icon: Users, badge: analytics.inactiveClientsCount, adminOnly: false },
+    { id: 'financeiro', label: 'Caixa & Financeiro', icon: Wallet, adminOnly: true },
+    { id: 'servicos', label: 'Serviços & Equipe', icon: Scissors, adminOnly: true },
+  ].filter((item) => isAdmin || !item.adminOnly);
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#FAF6F0] flex items-center justify-center text-[#5A1824] font-semibold text-sm">
+        Carregando sistema Barbearia Nunes...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginScreen
+        logoSrc={logoSrc}
+        onLoginSuccess={(userProfile) => {
+          setCurrentUser(userProfile);
+          setActiveTab(userProfile.role === 'admin' ? 'dashboard' : 'pdv');
+        }}
+      />
+    );
+  }
 
   // ==========================================================================
   // RENDERIZAÇÃO
@@ -950,6 +998,13 @@ export default function App() {
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Restaurar dados iniciais
+          </button>
+          <button
+            onClick={handleLogout}
+            className="w-full py-2 rounded-lg text-xs text-rose-300 hover:text-rose-200 hover:bg-rose-950/40 flex items-center justify-center gap-1.5 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sair ({currentUser?.name})
           </button>
         </div>
       </aside>
@@ -2099,391 +2154,18 @@ export default function App() {
                         {cat === 'servico' ? 'Serviços' : 'Produtos'}
                       </h4>
                       <div className="space-y-2">
-                        {data.catalog
-                          .filter((i) => i.category === cat)
-                          .map((item) => (
-                            <div
-                              key={item.id}
-                              className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/10 flex items-center justify-between"
-                            >
-                              <span className="font-bold text-sm text-[#5A1824]">{item.name}</span>
-                              <div className="flex items-center gap-3">
-                                <span className="font-bold text-[#5A1824]">{formatBRL(item.price)}</span>
-                                <button
-                                  onClick={() => {
-                                    setEditingCatalogItem(item);
-                                    setCatalogForm({ name: item.name, category: item.category, price: item.price });
-                                    setShowCatalogModal(true);
-                                  }}
-                                  className="p-1.5 rounded-lg text-[#5A1824]/70 hover:bg-white"
-                                >
-                                  <Edit3 className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteCatalogItem(item.id)}
-                                  className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </main>
-
-      {/* ================================================================== */}
-      {/* MODAIS                                                             */}
-      {/* ================================================================== */}
-
-      {/* MODAL: NOVO CLIENTE */}
-      {showClientModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-[#C5A059]/40">
-            <div className="bg-[#5A1824] text-[#FAF6F0] px-6 py-4 flex items-center justify-between">
-              <h3 className="font-serif text-lg font-bold">Novo Cliente</h3>
-              <button onClick={() => setShowClientModal(false)} className="text-[#C5A059]"><X className="w-5 h-5" /></button>
-            </div>
-            <form onSubmit={handleSaveNewClient} className="p-6 space-y-4">
-              <div>
-                <label className="text-xs font-bold uppercase text-[#5A1824]/70">Nome *</label>
-                <input
-                  required
-                  type="text"
-                  value={newClientForm.name}
-                  onChange={(e) => setNewClientForm({ ...newClientForm, name: e.target.value })}
-                  className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-[#5A1824]/70">WhatsApp / Telefone</label>
-                <input
-                  type="text"
-                  placeholder="(85) 99999-9999"
-                  value={newClientForm.phone}
-                  onChange={(e) => setNewClientForm({ ...newClientForm, phone: e.target.value })}
-                  className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-[#5A1824]/70">Preferências de Corte</label>
-                <textarea
-                  rows={2}
-                  placeholder="Ex: Degradê navalhado, máquina 1 lateral..."
-                  value={newClientForm.preferences}
-                  onChange={(e) => setNewClientForm({ ...newClientForm, preferences: e.target.value })}
-                  className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                />
-              </div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-[#5A1824] text-[#C5A059] font-bold">
-                Salvar Cliente
+              <button
+                onClick={handleResetDemo}
+                className="w-full py-2 text-xs text-[#F3ECE2]/60 hover:text-[#C5A059] flex items-center justify-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Restaurar dados iniciais
               </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: CAIXA (ABRIR, FECHAR, SUPRIMENTO, SANGRIA) */}
-      {showCashMovModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-[#C5A059]/40">
-            <div className="bg-[#5A1824] text-[#FAF6F0] px-6 py-4 flex items-center justify-between">
-              <h3 className="font-serif text-lg font-bold capitalize">
-                {showCashMovModal === 'abrir'
-                  ? 'Abrir Caixa'
-                  : showCashMovModal === 'fechar'
-                  ? 'Fechar Caixa'
-                  : showCashMovModal === 'suprimento'
-                  ? 'Novo Suprimento (Troco)'
-                  : 'Nova Sangria (Retirada)'}
-              </h3>
-              <button onClick={() => setShowCashMovModal(null)} className="text-[#C5A059]"><X className="w-5 h-5" /></button>
-            </div>
-            <form onSubmit={handleCashAction} className="p-6 space-y-4">
-              {showCashMovModal === 'fechar' ? (
-                <div className="space-y-3 text-sm">
-                  <div className="p-4 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/15 space-y-1.5">
-                    <div className="flex justify-between"><span>Saldo Inicial:</span><strong>{formatBRL(data.cashRegister.openingBalance)}</strong></div>
-                    <div className="flex justify-between text-emerald-700"><span>Vendas em Dinheiro:</span><strong>+{formatBRL(analytics.cashSalesToday)}</strong></div>
-                    <div className="flex justify-between text-emerald-700"><span>Suprimentos:</span><strong>+{formatBRL(analytics.suprimentosToday)}</strong></div>
-                    <div className="flex justify-between text-rose-700"><span>Sangrias:</span><strong>-{formatBRL(analytics.sangriasToday)}</strong></div>
-                    <div className="flex justify-between text-base font-bold text-[#5A1824] pt-2 border-t border-[#5A1824]/15">
-                      <span>Esperado em Gaveta:</span>
-                      <span>{formatBRL(analytics.dinheiroEmGaveta)}</span>
-                    </div>
-                  </div>
-                  <button type="submit" className="w-full py-3 rounded-xl bg-[#5A1824] text-[#C5A059] font-bold">
-                    Confirmar Fechamento de Caixa
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div>
-                    <label className="text-xs font-bold uppercase text-[#5A1824]/70">
-                      {showCashMovModal === 'abrir' ? 'Saldo Inicial de Troco (R$)' : 'Valor (R$) *'}
-                    </label>
-                    <input
-                      required
-                      type="number"
-                      step="0.01"
-                      value={cashMovForm.value}
-                      onChange={(e) => setCashMovForm({ ...cashMovForm, value: e.target.value })}
-                      className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm font-bold"
-                    />
-                  </div>
-                  {showCashMovModal !== 'abrir' && (
-                    <div>
-                      <label className="text-xs font-bold uppercase text-[#5A1824]/70">Descrição / Motivo</label>
-                      <input
-                        type="text"
-                        value={cashMovForm.description}
-                        onChange={(e) => setCashMovForm({ ...cashMovForm, description: e.target.value })}
-                        placeholder={showCashMovModal === 'suprimento' ? 'Ex: Troco extra' : 'Ex: Retirada rápida'}
-                        className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                      />
-                    </div>
-                  )}
-                  <button type="submit" className="w-full py-3 rounded-xl bg-[#5A1824] text-[#C5A059] font-bold">
-                    Confirmar
-                  </button>
-                </>
-              )}
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: NOVA DESPESA */}
-      {showExpenseModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-[#C5A059]/40">
-            <div className="bg-[#5A1824] text-[#FAF6F0] px-6 py-4 flex items-center justify-between">
-              <h3 className="font-serif text-lg font-bold">Nova Despesa Operacional</h3>
-              <button onClick={() => setShowExpenseModal(false)} className="text-[#C5A059]"><X className="w-5 h-5" /></button>
-            </div>
-            <form onSubmit={handleAddExpense} className="p-6 space-y-4">
-              <div>
-                <label className="text-xs font-bold uppercase text-[#5A1824]/70">Categoria</label>
-                <select
-                  value={expenseForm.category}
-                  onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })}
-                  className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                >
-                  <option>Produtos / Insumos</option>
-                  <option>Aluguel</option>
-                  <option>Energia</option>
-                  <option>Água</option>
-                  <option>Internet / Telefone</option>
-                  <option>Outros</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-[#5A1824]/70">Descrição *</label>
-                <input
-                  required
-                  type="text"
-                  value={expenseForm.description}
-                  onChange={(e) => setExpenseForm({ ...expenseForm, description: e.target.value })}
-                  placeholder="Ex: Compra de toalhas descartáveis"
-                  className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-[#5A1824]/70">Valor (R$) *</label>
-                <input
-                  required
-                  type="number"
-                  step="0.01"
-                  value={expenseForm.value}
-                  onChange={(e) => setExpenseForm({ ...expenseForm, value: e.target.value })}
-                  className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm font-bold"
-                />
-              </div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-rose-800 text-white font-bold">
-                Lançar Despesa
+              <button
+                onClick={handleLogout}
+                className="w-full py-2 text-xs text-rose-300 hover:text-rose-200 flex items-center justify-center gap-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Sair ({currentUser?.name})
               </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: NOVO / EDITAR SERVIÇO OU PRODUTO */}
-      {showCatalogModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-[#C5A059]/40">
-            <div className="bg-[#5A1824] text-[#FAF6F0] px-6 py-4 flex items-center justify-between">
-              <h3 className="font-serif text-lg font-bold">
-                {editingCatalogItem ? 'Editar Item' : 'Novo Serviço / Produto'}
-              </h3>
-              <button onClick={() => setShowCatalogModal(false)} className="text-[#C5A059]"><X className="w-5 h-5" /></button>
-            </div>
-            <form onSubmit={handleSaveCatalogItem} className="p-6 space-y-4">
-              <div>
-                <label className="text-xs font-bold uppercase text-[#5A1824]/70">Nome *</label>
-                <input
-                  required
-                  type="text"
-                  value={catalogForm.name}
-                  onChange={(e) => setCatalogForm({ ...catalogForm, name: e.target.value })}
-                  className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-bold uppercase text-[#5A1824]/70">Categoria</label>
-                  <select
-                    value={catalogForm.category}
-                    onChange={(e) => setCatalogForm({ ...catalogForm, category: e.target.value })}
-                    className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                  >
-                    <option value="servico">Serviço</option>
-                    <option value="produto">Produto</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-bold uppercase text-[#5A1824]/70">Preço (R$) *</label>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    value={catalogForm.price}
-                    onChange={(e) => setCatalogForm({ ...catalogForm, price: e.target.value })}
-                    className="w-full mt-1 px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm font-bold"
-                  />
-                </div>
-              </div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-[#5A1824] text-[#C5A059] font-bold">
-                Salvar no Catálogo
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: CONFIGURAR LOGO */}
-      {showLogoModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-[#C5A059]/40">
-            <div className="bg-[#5A1824] text-[#FAF6F0] px-6 py-4 flex items-center justify-between">
-              <h3 className="font-serif text-lg font-bold">Logo da Barbearia Nunes</h3>
-              <button onClick={() => setShowLogoModal(false)} className="text-[#C5A059]">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-6 space-y-5">
-              {logoFeedback && (
-                <div
-                  className={`p-3 rounded-xl text-xs font-semibold ${
-                    logoFeedback.type === 'error'
-                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  }`}
-                >
-                  {logoFeedback.text}
-                </div>
-              )}
-              <div className="flex flex-col items-center gap-3">
-                <BarbeariaNunesLogo className="w-28 h-28" logoSrc={logoSrc} logoPos={logoPos} />
-                <label className="cursor-pointer px-4 py-2.5 rounded-xl bg-[#5A1824] text-[#C5A059] text-sm font-bold hover:bg-[#4A121D] transition">
-                  Escolher arquivo do computador/celular
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleLogoUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              {logoSrc && (
-                <div className="bg-[#FAF6F0] p-4 rounded-xl border border-[#5A1824]/15 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase text-[#5A1824]">
-                      Ajustar Enquadramento
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setLogoPos({ zoom: 108, x: 50, y: 50 })}
-                      className="text-[11px] font-bold text-[#B89348] hover:underline"
-                    >
-                      Centralizar
-                    </button>
-                  </div>
-                  <div className="space-y-2 text-xs">
-                    <label className="flex items-center justify-between gap-3">
-                      <span className="font-semibold text-[#5A1824] w-20">Zoom ({logoPos.zoom}%)</span>
-                      <input
-                        type="range"
-                        min="100"
-                        max="180"
-                        value={logoPos.zoom}
-                        onChange={(e) => setLogoPos((p) => ({ ...p, zoom: Number(e.target.value) }))}
-                        className="flex-1 accent-[#5A1824]"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3">
-                      <span className="font-semibold text-[#5A1824] w-20">Horizontal ({logoPos.x}%)</span>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        value={logoPos.x}
-                        onChange={(e) => setLogoPos((p) => ({ ...p, x: Number(e.target.value) }))}
-                        className="flex-1 accent-[#5A1824]"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3">
-                      <span className="font-semibold text-[#5A1824] w-20">Vertical ({logoPos.y}%)</span>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        value={logoPos.y}
-                        onChange={(e) => setLogoPos((p) => ({ ...p, y: Number(e.target.value) }))}
-                        className="flex-1 accent-[#5A1824]"
-                      />
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              <div className="border-t border-[#5A1824]/10 pt-4">
-                <form onSubmit={handleSaveLogoUrl} className="space-y-3">
-                  <label className="text-xs font-bold uppercase text-[#5A1824]/70">
-                    Ou cole o link direto da imagem (URL)
-                  </label>
-                  <input
-                    type="url"
-                    placeholder="https://exemplo.com/minha-logo.png"
-                    value={logoUrlInput}
-                    onChange={(e) => setLogoUrlInput(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#5A1824]/20 bg-[#FAF6F0] text-sm"
-                  />
-                  <div className="flex gap-2">
-                    <button
-                      type="submit"
-                      className="flex-1 py-2.5 rounded-xl bg-[#C5A059] text-[#4A121D] text-sm font-bold hover:brightness-105"
-                    >
-                      Aplicar Link
-                    </button>
-                    {logoSrc && (
-                      <button
-                        type="button"
-                        onClick={handleRemoveLogo}
-                        className="px-4 py-2.5 rounded-xl bg-rose-50 text-rose-700 text-sm font-bold hover:bg-rose-100"
-                      >
-                        Remover
-                      </button>
-                    )}
-                  </div>
-                </form>
-              </div>
             </div>
           </div>
         </div>

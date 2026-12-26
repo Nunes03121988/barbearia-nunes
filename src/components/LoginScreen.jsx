@@ -37,12 +37,13 @@ export default function LoginScreen({ onLoginSuccess, logoSrc }) {
         .single();
 
       if (profileError || !profile) {
-        // Caso o usuário exista no Auth mas ainda não tenha linha em profiles
+        console.error('Erro ao buscar perfil no Supabase:', profileError);
+        const isOwner = user.email?.toLowerCase() === 'hn03121988@gmail.com';
         onLoginSuccess({
           id: user.id,
           email: user.email,
-          name: user.email.split('@')[0],
-          role: 'barber',
+          name: isOwner ? 'Henrique' : user.email.split('@')[0],
+          role: isOwner ? 'admin' : 'barber',
           commission_rate: 50,
         });
         return;

@@ -858,6 +858,36 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       sales: prev.sales.map((s) =>
+        s.barberId === barberId && s.status === 'Pago'
+          ? { ...s, commissionPaid: true }
+          : s
+      ),
+    }));
+    showToast('Comissão marcada como paga!');
+  };
+
+  const handleResetDemo = () => {
+    setData(createInitialData());
+    setCart([]);
+    setPdvDiscountInput('');
+    setPdvClientId('');
+    setPdvClientSearch('');
+    setPdvStatus('Pago');
+    showToast('Dados iniciais restaurados!');
+  };
+
+  const getPaymentIcon = (method) => {
+    switch (method) {
+      case 'PIX':
+        return <Smartphone className="w-4 h-4 text-[#C5A059]" />;
+      case 'Crédito':
+      case 'Débito':
+        return <CreditCard className="w-4 h-4 text-[#C5A059]" />;
+      default:
+        return <Banknote className="w-4 h-4 text-[#C5A059]" />;
+    }
+  };
+
   const isAdmin = currentUser?.role === 'admin';
 
   const navItems = [
@@ -2154,22 +2184,52 @@ export default function App() {
                         {cat === 'servico' ? 'Serviços' : 'Produtos'}
                       </h4>
                       <div className="space-y-2">
-              <button
-                onClick={handleResetDemo}
-                className="w-full py-2 text-xs text-[#F3ECE2]/60 hover:text-[#C5A059] flex items-center justify-center gap-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" /> Restaurar dados iniciais
-              </button>
-              <button
-                onClick={handleLogout}
-                className="w-full py-2 text-xs text-rose-300 hover:text-rose-200 flex items-center justify-center gap-1.5"
-              >
-                <LogOut className="w-3.5 h-3.5" /> Sair ({currentUser?.name})
-              </button>
+                        {data.catalog
+                          .filter((i) => i.category === cat)
+                          .map((item) => (
+                            <div
+                              key={item.id}
+                              className="flex items-center justify-between p-3 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/10"
+                            >
+                              <div>
+                                <p className="font-bold text-sm text-[#5A1824]">{item.name}</p>
+                                <p className="text-xs font-bold text-[#B89348]">{formatBRL(item.price)}</p>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => {
+                                    setEditingCatalogItem(item);
+                                    setCatalogForm({
+                                      name: item.name,
+                                      category: item.category,
+                                      price: String(item.price),
+                                    });
+                                    setShowCatalogModal(true);
+                                  }}
+                                  className="p-2 rounded-lg text-[#5A1824] hover:bg-[#C5A059]/20"
+                                  title="Editar item"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteCatalogItem(item.id)}
+                                  className="p-2 rounded-lg text-rose-700 hover:bg-rose-50"
+                                  title="Excluir item"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
-      )}
+      </main>
     </div>
   );
 }

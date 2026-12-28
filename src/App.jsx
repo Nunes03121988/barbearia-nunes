@@ -614,6 +614,82 @@ export default function App() {
       filteredCount: paidSales.length,
     };
   }, [sales, filteredSales, expenses, cashMovements, todayISO, filterStartDate, filterEndDate]);
+
+  // Filtros do PDV e Clientes
+  const filteredCatalog = useMemo(() => {
+    return catalog.filter((item) => {
+      const matchCat = pdvCategory === 'todos' || item.category === pdvCategory;
+      const matchSearch = item.name.toLowerCase().includes(pdvSearch.toLowerCase());
+      return matchCat && matchSearch;
+    });
+  }, [catalog, pdvCategory, pdvSearch]);
+
+  const filteredClients = useMemo(() => {
+    const q = clientSearch.toLowerCase();
+    return clients.filter(
+      (c) =>
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.phone || '').toLowerCase().includes(q)
+    );
+  }, [clients, clientSearch]);
+
+  // Itens de navegação de acordo com o perfil
+  const navItems = useMemo(() => {
+    if (isAdmin) {
+      return [
+        { id: 'dashboard', label: 'Visão Geral', icon: LayoutDashboard },
+        { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
+        { id: 'clients', label: 'Clientes (CRM)', icon: Users },
+        { id: 'finance', label: 'Financeiro & Caixa', icon: Wallet },
+        { id: 'services', label: 'Serviços & Equipe', icon: Scissors },
+      ];
+    }
+    return [
+      { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
+      { id: 'clients', label: 'Clientes (CRM)', icon: Users },
+    ];
+  }, [isAdmin]);
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#FAF6F0] flex items-center justify-center text-[#5A1824] font-serif text-lg">
+        Carregando sistema...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginScreen
+        logoSrc={logoSrc}
+        onLoginSuccess={(user) => {
+          setCurrentUser(user);
+          setActiveTab(user.role === 'admin' ? 'dashboard' : 'pdv');
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FAF6F0] text-[#5A1824] flex flex-col md:flex-row">
+      {/* Toast de feedback */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-[60] px-4 py-3 rounded-xl shadow-xl text-sm font-bold flex items-center gap-2 border ${
+            toast.type === 'error'
+              ? 'bg-rose-800 text-white border-rose-500'
+              : 'bg-[#5A1824] text-[#C5A059] border-[#C5A059]'
+          }`}
+        >
+          {toast.type === 'error' ? (
+            <XCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
+
       {/* Botão fixo de Sair no canto superior direito (sempre visível no celular e desktop) */}
       <button
         onClick={handleLogout}

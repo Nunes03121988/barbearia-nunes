@@ -22,6 +22,11 @@ import {
   RotateCcw,
   ShieldCheck,
   UserCheck,
+  Calendar,
+  Clock,
+  Ban,
+  Bell,
+  Send,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import LoginScreen from './components/LoginScreen';
@@ -74,7 +79,23 @@ export default function App() {
   const [sales, setSales] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [cashMovements, setCashMovements] = useState([]);
+  const [appointments, setAppointments] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
+
+  // Estado da Agenda & Notificações em tempo real
+  const [agendaDate, setAgendaDate] = useState(getTodayISO());
+  const [agendaBarberFilter, setAgendaBarberFilter] = useState('todos');
+  const [aptType, setAptType] = useState('agendado'); // 'agendado' ou 'bloqueado'
+  const [aptBarberId, setAptBarberId] = useState('');
+  const [aptClientId, setAptClientId] = useState('');
+  const [aptClientName, setAptClientName] = useState('');
+  const [aptServiceName, setAptServiceName] = useState('');
+  const [aptDate, setAptDate] = useState(getTodayISO());
+  const [aptStartTime, setAptStartTime] = useState('09:00');
+  const [aptEndTime, setAptEndTime] = useState('09:30');
+  const [aptNotes, setAptNotes] = useState('');
+  const [notifications, setNotifications] = useState([]);
+  const [showNotifDropdown, setShowNotifDropdown] = useState(false);
 
   // Estado do PDV
   const [cart, setCart] = useState([]);
@@ -117,7 +138,7 @@ export default function App() {
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
-    setTimeout(() => setToast(null), 3200);
+    setTimeout(() => setToast(null), 4000);
   };
 
   // Verifica sessão existente no Supabase ao abrir o app
@@ -125,35 +146,39 @@ export default function App() {
     let mounted = true;
     const checkSession = async () => {
       try {
-        const { data } = await supabase.auth.getSession();
-        const sessionUser = data?.session?.user;
-        if (sessionUser && mounted) {
-          const { data: profile } = await supabase
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session?.user && mounted) {
+          const user = session.user;
+          const { data: profile, error: profileError } = await supabase
             .from('profiles')
             .select('*')
-            .eq('id', sessionUser.id)
+            .eq('id', user.id)
             .single();
 
-          const userObj = profile
-            ? {
-                id: sessionUser.id,
-                email: sessionUser.email,
-                name: profile.name,
-                role: profile.role,
-                commission_rate: Number(profile.commission_rate) || 50,
-                product_commission_rate: Number(profile.product_commission_rate) ?? 15,
-              }
-            : {
-                id: sessionUser.id,
-                email: sessionUser.email,
-                name: sessionUser.email.split('@')[0],
-                role: 'barber',
-                commission_rate: 50,
-                product_commission_rate: 15,
-              };
-
-          setCurrentUser(userObj);
-          setActiveTab(userObj.role === 'admin' ? 'dashboard' : 'pdv');
+          if (profileError || !profile) {
+            const isOwner = user.email?.toLowerCase() === 'hn03121988@gmail.com';
+            const fallbackUser = {
+              id: user.id,
+              email: user.email,
+              name: isOwner ? 'Henrique' : user.email.split('@')[0],
+              role: isOwner ? 'admin' : 'barber',
+              commission_rate: 50,
+              product_commission_rate: 15,
+            };
+            setCurrentUser(fallbackUser);
+            setActiveTab(fallbackUser.role === 'admin' ? 'dashboard' : 'agenda');
+          } else {
+            const loggedUser = {
+              id: user.id,
+              email: user.email,
+              name: profile.name,
+              role: profile.role,
+              commission_rate: profile.commission_rate ?? 50,
+              product_commission_rate: profile.product_commission_rate ?? 15,
+            };
+            setCurrentUser(loggedUser);
+            setActiveTab(loggedUser.role === 'admin' ? 'dashboard' : 'agenda');
+          }
         }
       } catch (err) {
         console.error('Erro ao verificar sessão:', err);
@@ -172,21 +197,24 @@ export default function App() {
     if (!currentUser) return;
     setLoadingData(true);
     try {
-      const [pRes, catRes, cliRes, sRes, eRes, cmRes] = await Promise.all([
+      const [pRes, catRes, cliRes, sRes, eRes, cmRes, aptRes] = await Promise.all([
         supabase.from('profiles').select('*').order('name'),
         supabase.from('catalog').select('*').order('category').order('name'),
         supabase.from('clients').select('*').order('name'),
         supabase.from('sales').select('*').order('created_at', { ascending: false }),
         supabase.from('expenses').select('*').order('created_at', { ascending: false }),
         supabase.from('cash_movements').select('*').order('created_at', { ascending: false }),
+        supabase.from('appointments').select('*').order('date').order('start_time'),
       ]);
 
       if (pRes.data && pRes.data.length > 0) {
         setBarbers(pRes.data);
         setSelectedBarberId((prev) => prev || currentUser.id || pRes.data[0].id);
+        setAptBarberId((prev) => prev || currentUser.id || pRes.data[0].id);
       } else {
         setBarbers([currentUser]);
         setSelectedBarberId(currentUser.id);
+        setAptBarberId(currentUser.id);
       }
 
       if (catRes.data && catRes.data.length > 0) {
@@ -199,6 +227,7 @@ export default function App() {
       setSales(sRes.data || []);
       setExpenses(eRes.data || []);
       setCashMovements(cmRes.data || []);
+      setAppointments(aptRes.data || []);
     } catch (err) {
       console.error('Erro ao carregar dados:', err);
       showToast('Erro ao sincronizar com o banco de dados.', 'error');
@@ -212,6 +241,117 @@ export default function App() {
       fetchAllData();
     }
   }, [currentUser]);
+
+  // Notificações em tempo real (Supabase Realtime) para Agenda e PDV
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const channel = supabase
+      .channel('bn-realtime-updates')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'appointments' },
+        (payload) => {
+          const newApt = payload.new;
+          if (!newApt) return;
+
+          setAppointments((prev) => {
+            if (prev.some((a) => a.id === newApt.id)) return prev;
+            return [...prev, newApt].sort((a, b) =>
+              `${a.date} ${a.start_time}`.localeCompare(`${b.date} ${b.start_time}`)
+            );
+          });
+
+          // Notifica o barbeiro dono do horário
+          if (newApt.status === 'agendado' && newApt.barber_id === currentUser.id) {
+            const msg = `Novo agendamento para você: ${newApt.client_name || 'Cliente'} • ${newApt.service_name || 'Serviço'} às ${newApt.start_time}`;
+            showToast(msg, 'success');
+            setNotifications((prev) => [
+              {
+                id: `apt-${newApt.id}`,
+                message: msg,
+                date: newApt.date,
+                read: false,
+                createdAt: getCurrentTime(),
+              },
+              ...prev,
+            ]);
+          } else if (
+            currentUser.role === 'admin' &&
+            newApt.status === 'agendado' &&
+            newApt.barber_id !== currentUser.id
+          ) {
+            // Notifica o Admin quando outro barbeiro realiza um agendamento
+            const barberObj = barbers.find((b) => b.id === newApt.barber_id);
+            const barberName = barberObj?.name || 'um barbeiro';
+            const msg = `O barbeiro ${barberName} realizou um agendamento: ${newApt.client_name || 'Cliente'} • ${newApt.service_name || 'Serviço'} às ${newApt.start_time}`;
+            showToast(msg, 'success');
+            setNotifications((prev) => [
+              {
+                id: `apt-admin-${newApt.id}`,
+                message: msg,
+                date: newApt.date,
+                read: false,
+                createdAt: getCurrentTime(),
+              },
+              ...prev,
+            ]);
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'appointments' },
+        (payload) => {
+          const updated = payload.new;
+          if (!updated) return;
+          setAppointments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'appointments' },
+        (payload) => {
+          const deletedId = payload.old?.id;
+          if (!deletedId) return;
+          setAppointments((prev) => prev.filter((a) => a.id !== deletedId));
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'sales' },
+        (payload) => {
+          const newSale = payload.new;
+          if (!newSale) return;
+
+          setSales((prev) => {
+            if (prev.some((s) => s.id === newSale.id)) return prev;
+            return [newSale, ...prev];
+          });
+
+          // Notifica o Admin quando outro barbeiro finaliza um atendimento no PDV
+          if (currentUser.role === 'admin' && newSale.barber_id !== currentUser.id) {
+            const msg = `Novo atendimento: ${newSale.barber_name || 'Barbeiro'} • ${newSale.client_name || 'Cliente Avulso'} (${formatCurrency(newSale.total)})`;
+            showToast(msg, 'success');
+            setNotifications((prev) => [
+              {
+                id: `sale-${newSale.id}`,
+                message: msg,
+                date: newSale.date,
+                read: false,
+                createdAt: getCurrentTime(),
+              },
+              ...prev,
+            ]);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [currentUser, barbers]);
 
   // Logout seguro
   const handleLogout = async () => {
@@ -566,6 +706,86 @@ export default function App() {
     }
   };
 
+  // --- Agenda: criar agendamento ou bloqueio ---
+  const handleSaveAppointment = async (e) => {
+    e.preventDefault();
+    const barberId = aptBarberId || currentUser.id;
+    const selectedClient = clients.find((c) => c.id === aptClientId);
+
+    const payload = {
+      barber_id: barberId,
+      client_id: aptType === 'agendado' && selectedClient ? selectedClient.id : null,
+      client_name:
+        aptType === 'bloqueado'
+          ? 'HORÁRIO BLOQUEADO'
+          : selectedClient
+          ? selectedClient.name
+          : aptClientName.trim() || 'Cliente Avulso',
+      service_name: aptType === 'bloqueado' ? aptNotes.trim() || 'Indisponível' : aptServiceName || 'Corte',
+      date: aptDate,
+      start_time: aptStartTime,
+      end_time: aptEndTime,
+      status: aptType,
+      notes: aptNotes.trim(),
+    };
+
+    try {
+      const { data, error } = await supabase.from('appointments').insert([payload]).select().single();
+      if (error) throw error;
+      setAppointments((prev) => {
+        if (prev.some((a) => a.id === data.id)) return prev;
+        return [...prev, data].sort((a, b) =>
+          `${a.date} ${a.start_time}`.localeCompare(`${b.date} ${b.start_time}`)
+        );
+      });
+      setAptClientId('');
+      setAptClientName('');
+      setAptNotes('');
+      showToast(aptType === 'bloqueado' ? 'Horário bloqueado!' : 'Agendamento criado!');
+    } catch (err) {
+      console.error('Erro ao salvar agendamento:', err);
+      showToast('Erro ao salvar na agenda.', 'error');
+    }
+  };
+
+  const handleUpdateAppointmentStatus = async (id, status) => {
+    try {
+      const { error } = await supabase.from('appointments').update({ status }).eq('id', id);
+      if (error) throw error;
+      setAppointments((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)));
+      showToast(`Status alterado para ${status}.`);
+    } catch (err) {
+      showToast('Erro ao atualizar agendamento.', 'error');
+    }
+  };
+
+  const handleDeleteAppointment = async (id) => {
+    try {
+      const { error } = await supabase.from('appointments').delete().eq('id', id);
+      if (error) throw error;
+      setAppointments((prev) => prev.filter((a) => a.id !== id));
+      showToast('Registro removido da agenda.');
+    } catch (err) {
+      showToast('Erro ao remover da agenda.', 'error');
+    }
+  };
+
+  const handleSendAppointmentToPDV = async (apt) => {
+    setSelectedBarberId(apt.barber_id || currentUser.id);
+    if (apt.client_id) setSelectedClientId(apt.client_id);
+
+    const matchedService = catalog.find(
+      (i) => i.name.toLowerCase() === (apt.service_name || '').toLowerCase()
+    );
+    if (matchedService) {
+      setCart([{ ...matchedService, qty: 1 }]);
+    }
+
+    await handleUpdateAppointmentStatus(apt.id, 'concluido');
+    setActiveTab('pdv');
+    showToast('Agendamento enviado para a comanda no PDV!');
+  };
+
   // --- Atalhos de Período ---
   const applyDatePreset = (preset) => {
     const today = new Date();
@@ -666,6 +886,7 @@ export default function App() {
     if (isAdmin) {
       return [
         { id: 'dashboard', label: 'Visão Geral', icon: LayoutDashboard },
+        { id: 'agenda', label: 'Agenda', icon: Calendar },
         { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
         { id: 'clients', label: 'Clientes (CRM)', icon: Users },
         { id: 'finance', label: 'Financeiro & Caixa', icon: Wallet },
@@ -673,10 +894,22 @@ export default function App() {
       ];
     }
     return [
+      { id: 'agenda', label: 'Agenda', icon: Calendar },
       { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
       { id: 'clients', label: 'Clientes (CRM)', icon: Users },
     ];
   }, [isAdmin]);
+
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+
+  const filteredAppointments = useMemo(() => {
+    return appointments.filter((a) => {
+      if (agendaDate && a.date !== agendaDate) return false;
+      if (!isAdmin && a.barber_id !== currentUser?.id) return false;
+      if (isAdmin && agendaBarberFilter !== 'todos' && a.barber_id !== agendaBarberFilter) return false;
+      return true;
+    });
+  }, [appointments, agendaDate, agendaBarberFilter, isAdmin, currentUser]);
 
   if (authChecking) {
     return (
@@ -692,7 +925,7 @@ export default function App() {
         logoSrc={logoSrc}
         onLoginSuccess={(user) => {
           setCurrentUser(user);
-          setActiveTab(user.role === 'admin' ? 'dashboard' : 'pdv');
+          setActiveTab(user.role === 'admin' ? 'dashboard' : 'agenda');
         }}
       />
     );
@@ -718,15 +951,64 @@ export default function App() {
         </div>
       )}
 
-      {/* Botão fixo de Sair no canto superior direito (sempre visível no celular e desktop) */}
-      <button
-        onClick={handleLogout}
-        title="Sair da conta"
-        className="fixed top-3 right-3 z-50 px-3 py-1.5 rounded-lg bg-[#5A1824] text-[#C5A059] border border-[#C5A059]/60 text-xs font-bold shadow-lg flex items-center gap-1.5 hover:brightness-110 transition"
-      >
-        <LogOut className="w-3.5 h-3.5" />
-        <span>Sair</span>
-      </button>
+      {/* Botão fixo de Sair e Sininho no canto superior direito */}
+      <div className="fixed top-3 right-3 z-50 flex items-center gap-2">
+        <div className="relative">
+          <button
+            onClick={() => {
+              setShowNotifDropdown((prev) => !prev);
+              setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+            }}
+            title="Notificações"
+            className="p-1.5 rounded-lg bg-[#5A1824] text-[#C5A059] border border-[#C5A059]/60 shadow-lg hover:brightness-110 transition relative"
+          >
+            <Bell className="w-4 h-4" />
+            {unreadNotifCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                {unreadNotifCount}
+              </span>
+            )}
+          </button>
+
+          {showNotifDropdown && (
+            <div className="absolute right-0 mt-2 w-72 bg-white rounded-2xl shadow-2xl border border-[#C5A059]/40 overflow-hidden z-50">
+              <div className="px-4 py-2.5 bg-[#5A1824] text-[#C5A059] text-xs font-bold flex items-center justify-between">
+                <span>Notificações</span>
+                {notifications.length > 0 && (
+                  <button
+                    onClick={() => setNotifications([])}
+                    className="text-[10px] underline text-[#FAF6F0]"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+              <div className="max-h-60 overflow-y-auto divide-y divide-[#5A1824]/10">
+                {notifications.map((n) => (
+                  <div key={n.id} className="p-3 text-xs text-[#5A1824]">
+                    <p className="font-semibold">{n.message}</p>
+                    <p className="text-[10px] text-[#5A1824]/50 mt-0.5">{n.date} • {n.createdAt}</p>
+                  </div>
+                ))}
+                {notifications.length === 0 && (
+                  <p className="p-4 text-center text-xs text-[#5A1824]/50">
+                    Nenhuma notificação nova.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={handleLogout}
+          title="Sair da conta"
+          className="px-3 py-1.5 rounded-lg bg-[#5A1824] text-[#C5A059] border border-[#C5A059]/60 text-xs font-bold shadow-lg flex items-center gap-1.5 hover:brightness-110 transition"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>Sair</span>
+        </button>
+      </div>
 
       {/* Cabeçalho Mobile */}
       <header className="md:hidden bg-[#5A1824] text-[#FAF6F0] px-4 py-3 flex items-center justify-between border-b-2 border-[#C5A059] sticky top-0 z-40">
@@ -750,35 +1032,31 @@ export default function App() {
       <aside
         className={`${
           isMobileMenuOpen ? 'fixed inset-y-0 left-0 z-50 w-64' : 'hidden'
-        } md:flex md:flex-col md:w-64 md:sticky md:top-0 md:h-screen bg-[#5A1824] text-[#FAF6F0] border-r-2 border-[#C5A059]/40 shadow-xl`}
+        } md:flex md:flex-col md:w-64 md:sticky md:top-0 md:h-screen bg-[#5A1824] text-[#FAF6F0] border-r-4 border-[#C5A059] shrink-0`}
       >
-        <div className="p-6 text-center border-b border-[#C5A059]/20">
-          <label className="cursor-pointer group inline-block">
-            <div className="w-16 h-16 mx-auto rounded-full bg-[#FAF6F0] border-2 border-[#C5A059] overflow-hidden flex items-center justify-center shadow-md">
-              {logoSrc ? (
-                <img src={logoSrc} alt="Logo" className="w-full h-full object-cover" />
-              ) : (
-                <Scissors className="w-7 h-7 text-[#5A1824]" />
-              )}
-            </div>
-            <span className="block text-[10px] text-[#C5A059] mt-1.5 group-hover:underline">
-              Trocar logo
-            </span>
+        <div className="p-6 text-center border-b border-[#C5A059]/30">
+          <div className="w-20 h-20 mx-auto rounded-full bg-[#FAF6F0] border-2 border-[#C5A059] overflow-hidden flex items-center justify-center mb-3 shadow-md">
+            {logoSrc ? (
+              <img src={logoSrc} alt="Logo" className="w-full h-full object-cover" />
+            ) : (
+              <Scissors className="w-8 h-8 text-[#5A1824]" />
+            )}
+          </div>
+          <h1 className="font-serif text-xl font-bold text-[#FAF6F0]">Barbearia Nunes</h1>
+          <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#4A121D] text-[10px] font-bold text-[#C5A059] uppercase">
+            {isAdmin ? <ShieldCheck className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
+            <span>{currentUser.name} • {isAdmin ? 'Admin' : 'Barbeiro'}</span>
+          </div>
+          <label className="block mt-2 text-[10px] text-[#C5A059] underline cursor-pointer">
+            Trocar logo
             <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
           </label>
-          <h2 className="font-serif text-xl font-bold mt-2">Barbearia Nunes</h2>
-          <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#4A121D] border border-[#C5A059]/30 text-[11px] text-[#C5A059]">
-            {isAdmin ? <ShieldCheck className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-            <span>
-              {currentUser.name} ({isAdmin ? 'Admin' : 'Barbeiro'})
-            </span>
-          </div>
         </div>
 
         <nav className="flex-1 p-4 space-y-1.5 overflow-y-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
@@ -787,38 +1065,38 @@ export default function App() {
                   setIsMobileMenuOpen(false);
                 }}
                 className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition ${
-                  active
+                  isActive
                     ? 'bg-[#C5A059] text-[#5A1824] shadow-md'
-                    : 'text-[#FAF6F0]/80 hover:bg-[#4A121D] hover:text-[#FAF6F0]'
+                    : 'text-[#FAF6F0]/80 hover:bg-[#4A121D] hover:text-[#C5A059]'
                 }`}
               >
-                <Icon className="w-4 h-4" />
+                <Icon className="w-4 h-4 shrink-0" />
                 <span>{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#C5A059]/20 space-y-2">
+        <div className="p-4 border-t border-[#C5A059]/30 space-y-2">
           <button
             onClick={fetchAllData}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#4A121D] text-[#C5A059] text-xs font-semibold hover:brightness-110 transition"
+            className="w-full py-2 rounded-xl bg-[#4A121D] text-[#C5A059] text-xs font-bold flex items-center justify-center gap-2 hover:brightness-110 transition"
           >
-            <RotateCcw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
-            <span>{loadingData ? 'Sincronizando...' : 'Sincronizar dados'}</span>
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{loadingData ? 'Sincronizando...' : 'Atualizar Dados'}</span>
           </button>
           <button
             onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-rose-900/60 text-rose-100 text-xs font-semibold hover:bg-rose-800 transition"
+            className="w-full py-2 rounded-xl bg-rose-900/60 text-white text-xs font-bold flex items-center justify-center gap-2 hover:bg-rose-800 transition"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Sair da conta</span>
+            <span>Sair da Conta</span>
           </button>
         </div>
       </aside>
 
       {/* Conteúdo Principal */}
-      <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full pt-14 md:pt-8">
+      <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full space-y-6 pt-14 md:pt-8">
         {/* ================= ABA: VISÃO GERAL (ADMIN) ================= */}
         {activeTab === 'dashboard' && isAdmin && (
           <div className="space-y-6">
@@ -826,111 +1104,102 @@ export default function App() {
               <div>
                 <h2 className="font-serif text-2xl font-bold">Visão Geral & Histórico</h2>
                 <p className="text-sm text-[#5A1824]/70">
-                  Faturamento por período e histórico completo de vendas e serviços.
+                  Acompanhe o faturamento por período e o histórico de vendas e serviços.
                 </p>
               </div>
-
-              {/* Filtro de Período */}
-              <div className="bg-white rounded-2xl p-3 border border-[#C5A059]/30 shadow-sm flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { id: 'hoje', label: 'Hoje' },
+                  { id: '7dias', label: '7 dias' },
+                  { id: 'mes', label: 'Este mês' },
+                  { id: 'tudo', label: 'Tudo' },
+                ].map((preset) => (
                   <button
-                    onClick={() => applyDatePreset('hoje')}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
+                    key={preset.id}
+                    onClick={() => applyDatePreset(preset.id)}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-[#C5A059]/40 text-xs font-bold hover:bg-[#5A1824] hover:text-[#C5A059] transition"
                   >
-                    Hoje
+                    {preset.label}
                   </button>
-                  <button
-                    onClick={() => applyDatePreset('7dias')}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
-                  >
-                    7 dias
-                  </button>
-                  <button
-                    onClick={() => applyDatePreset('mes')}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
-                  >
-                    Este mês
-                  </button>
-                  <button
-                    onClick={() => applyDatePreset('tudo')}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
-                  >
-                    Tudo
-                  </button>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="date"
-                    value={filterStartDate}
-                    onChange={(e) => setFilterStartDate(e.target.value)}
-                    className="px-2 py-1.5 rounded-lg bg-[#FAF6F0] border border-[#5A1824]/20 text-xs"
-                  />
-                  <span className="text-xs text-[#5A1824]/50">até</span>
-                  <input
-                    type="date"
-                    value={filterEndDate}
-                    onChange={(e) => setFilterEndDate(e.target.value)}
-                    className="px-2 py-1.5 rounded-lg bg-[#FAF6F0] border border-[#5A1824]/20 text-xs"
-                  />
-                </div>
+                ))}
+                <input
+                  type="date"
+                  value={filterStartDate}
+                  onChange={(e) => setFilterStartDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-[#C5A059]/30 text-xs"
+                />
+                <span className="text-xs font-bold text-[#5A1824]/50">até</span>
+                <input
+                  type="date"
+                  value={filterEndDate}
+                  onChange={(e) => setFilterEndDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-[#C5A059]/30 text-xs"
+                />
               </div>
             </div>
 
+            {/* Cards de Métricas */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
                 <div className="flex items-center justify-between text-xs font-bold uppercase text-[#5A1824]/60">
-                  <span>Faturamento Hoje</span>
-                  <DollarSign className="w-4 h-4 text-[#C5A059]" />
-                </div>
-                <p className="text-2xl font-bold mt-2">{formatCurrency(metrics.revenueToday)}</p>
-                <p className="text-xs text-[#5A1824]/60 mt-1">{metrics.todayCount} atendimento(s) pago(s)</p>
-              </div>
-
-              <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
-                <div className="flex items-center justify-between text-xs font-bold uppercase text-[#5A1824]/60">
-                  <span>Faturamento no Período</span>
+                  <span>Faturamento (Período)</span>
                   <TrendingUp className="w-4 h-4 text-emerald-600" />
                 </div>
-                <p className="text-2xl font-bold mt-2 text-emerald-700">{formatCurrency(metrics.revenueTotal)}</p>
-                <p className="text-xs text-amber-700 mt-1">
-                  {metrics.filteredCount} pago(s) • Pendente: {formatCurrency(metrics.pendingTotal)}
+                <p className="font-serif text-2xl font-bold mt-2">{formatCurrency(metrics.revenueTotal)}</p>
+                <p className="text-xs text-[#5A1824]/60 mt-1">
+                  {metrics.filteredCount} atendimento(s) pago(s)
                 </p>
               </div>
 
               <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
                 <div className="flex items-center justify-between text-xs font-bold uppercase text-[#5A1824]/60">
-                  <span>Despesas no Período</span>
+                  <span>Despesas (Período)</span>
                   <TrendingDown className="w-4 h-4 text-rose-600" />
                 </div>
-                <p className="text-2xl font-bold mt-2 text-rose-700">{formatCurrency(metrics.expensesTotal)}</p>
-                <p className="text-xs text-[#5A1824]/60 mt-1">{expenses.length} lançamento(s) totais</p>
+                <p className="font-serif text-2xl font-bold mt-2 text-rose-700">
+                  {formatCurrency(metrics.expensesTotal)}
+                </p>
+                <p className="text-xs text-[#5A1824]/60 mt-1">Saídas registradas</p>
               </div>
 
               <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
                 <div className="flex items-center justify-between text-xs font-bold uppercase text-[#5A1824]/60">
                   <span>Lucro Líquido</span>
-                  <Wallet className="w-4 h-4 text-[#5A1824]" />
+                  <DollarSign className="w-4 h-4 text-[#C5A059]" />
                 </div>
-                <p className="text-2xl font-bold mt-2">{formatCurrency(metrics.netProfit)}</p>
-                <p className="text-xs text-[#5A1824]/60 mt-1">Caixa físico: {formatCurrency(metrics.cashBalance)}</p>
+                <p className="font-serif text-2xl font-bold mt-2 text-emerald-700">
+                  {formatCurrency(metrics.netProfit)}
+                </p>
+                <p className="text-xs text-[#5A1824]/60 mt-1">Receita − Despesas</p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
+                <div className="flex items-center justify-between text-xs font-bold uppercase text-[#5A1824]/60">
+                  <span>A Receber (Fiado)</span>
+                  <Wallet className="w-4 h-4 text-amber-600" />
+                </div>
+                <p className="font-serif text-2xl font-bold mt-2 text-amber-700">
+                  {formatCurrency(metrics.pendingTotal)}
+                </p>
+                <p className="text-xs text-[#5A1824]/60 mt-1">
+                  Saldo caixa: {formatCurrency(metrics.cashBalance)}
+                </p>
               </div>
             </div>
 
-            {/* Histórico de Vendas e Serviços */}
+            {/* Tabela de Histórico de Vendas e Serviços */}
             <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
-              <div className="px-6 py-4 border-b border-[#5A1824]/10 flex items-center justify-between">
-                <h3 className="font-serif font-bold text-lg">
-                  Histórico de Vendas e Serviços ({filteredSales.length})
-                </h3>
+              <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
+                Histórico de Vendas e Serviços ({filteredSales.length})
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
                   <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
                     <tr>
-                      <th className="px-4 py-3">Data</th>
+                      <th className="px-4 py-3">Data / Hora</th>
+                      <th className="px-4 py-3">Barbeiro</th>
                       <th className="px-4 py-3">Cliente</th>
                       <th className="px-4 py-3">Itens</th>
-                      <th className="px-4 py-3">Barbeiro</th>
                       <th className="px-4 py-3">Pagamento</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3 text-right">Total</th>
@@ -940,20 +1209,20 @@ export default function App() {
                   <tbody className="divide-y divide-[#5A1824]/10">
                     {filteredSales.map((s) => (
                       <tr key={s.id} className="hover:bg-[#FAF6F0]/60">
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          {s.date} <span className="text-xs text-[#5A1824]/50">{s.time}</span>
+                        <td className="px-4 py-3 whitespace-nowrap text-xs">
+                          <span className="font-semibold">{s.date}</span> • {s.time}
                         </td>
-                        <td className="px-4 py-3 font-medium">{s.client_name}</td>
-                        <td className="px-4 py-3 text-xs text-[#5A1824]/80 max-w-[200px] truncate">
+                        <td className="px-4 py-3">{s.barber_name}</td>
+                        <td className="px-4 py-3">{s.client_name}</td>
+                        <td className="px-4 py-3 text-xs text-[#5A1824]/80">
                           {Array.isArray(s.items)
                             ? s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')
                             : '-'}
                         </td>
-                        <td className="px-4 py-3">{s.barber_name}</td>
-                        <td className="px-4 py-3">{s.payment_method}</td>
+                        <td className="px-4 py-3 text-xs">{s.payment_method}</td>
                         <td className="px-4 py-3">
                           <span
-                            className={`px-2 py-0.5 rounded-full text-xs font-bold ${
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               s.status === 'Pago'
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-amber-100 text-amber-800'
@@ -967,8 +1236,8 @@ export default function App() {
                           {s.status !== 'Pago' && (
                             <button
                               onClick={() => handleMarkAsPaid(s.id)}
-                              className="p-1.5 rounded-lg bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                              title="Confirmar Pagamento"
+                              className="p-1.5 rounded-lg bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                              title="Confirmar pagamento"
                             >
                               <CheckCircle2 className="w-4 h-4" />
                             </button>
@@ -997,10 +1266,256 @@ export default function App() {
           </div>
         )}
 
+        {/* ================= ABA: AGENDA ================= */}
+        {activeTab === 'agenda' && (
+          <div className="space-y-6">
+            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
+              <div>
+                <h2 className="font-serif text-2xl font-bold">Agenda & Bloqueios</h2>
+                <p className="text-sm text-[#5A1824]/70">
+                  Agende horários, bloqueie folgas/almoço e receba notificações em tempo real.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="date"
+                  value={agendaDate}
+                  onChange={(e) => setAgendaDate(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-white border border-[#C5A059]/30 text-sm"
+                />
+                {isAdmin && (
+                  <select
+                    value={agendaBarberFilter}
+                    onChange={(e) => setAgendaBarberFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-white border border-[#C5A059]/30 text-sm"
+                  >
+                    <option value="todos">Todos os barbeiros</option>
+                    {barbers.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+
+            {/* Formulário de Novo Agendamento / Bloqueio */}
+            <form
+              onSubmit={handleSaveAppointment}
+              className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-4"
+            >
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAptType('agendado')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition ${
+                    aptType === 'agendado'
+                      ? 'bg-[#5A1824] text-[#C5A059] border-[#5A1824]'
+                      : 'bg-[#FAF6F0] text-[#5A1824] border-[#5A1824]/20'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Novo Agendamento</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAptType('bloqueado')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition ${
+                    aptType === 'bloqueado'
+                      ? 'bg-rose-700 text-white border-rose-700'
+                      : 'bg-[#FAF6F0] text-[#5A1824] border-[#5A1824]/20'
+                  }`}
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>Bloquear Horário</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <select
+                  value={aptBarberId}
+                  onChange={(e) => setAptBarberId(e.target.value)}
+                  disabled={!isAdmin}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                >
+                  {barbers.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Barbeiro: {b.name}
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  type="date"
+                  required
+                  value={aptDate}
+                  onChange={(e) => setAptDate(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+
+                <input
+                  type="time"
+                  required
+                  value={aptStartTime}
+                  onChange={(e) => setAptStartTime(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+
+                <input
+                  type="time"
+                  required
+                  value={aptEndTime}
+                  onChange={(e) => setAptEndTime(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+
+                {aptType === 'agendado' && (
+                  <>
+                    <select
+                      value={aptClientId}
+                      onChange={(e) => setAptClientId(e.target.value)}
+                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                    >
+                      <option value="">Cliente avulso (ou escolha abaixo)</option>
+                      {clients.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    {!aptClientId && (
+                      <input
+                        type="text"
+                        value={aptClientName}
+                        onChange={(e) => setAptClientName(e.target.value)}
+                        placeholder="Nome do cliente"
+                        className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                      />
+                    )}
+                    <select
+                      value={aptServiceName}
+                      onChange={(e) => setAptServiceName(e.target.value)}
+                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                    >
+                      <option value="">Selecione o serviço</option>
+                      {catalog
+                        .filter((i) => i.category === 'servico')
+                        .map((s) => (
+                          <option key={s.id} value={s.name}>
+                            {s.name} ({formatCurrency(s.price)})
+                          </option>
+                        ))}
+                    </select>
+                  </>
+                )}
+
+                <input
+                  type="text"
+                  value={aptNotes}
+                  onChange={(e) => setAptNotes(e.target.value)}
+                  placeholder={aptType === 'bloqueado' ? 'Motivo (ex: Almoço, Folga)' : 'Observação opcional'}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className={`px-6 py-2.5 rounded-xl font-bold text-sm transition ${
+                  aptType === 'bloqueado'
+                    ? 'bg-rose-700 text-white hover:bg-rose-800'
+                    : 'bg-[#5A1824] text-[#C5A059] hover:brightness-110'
+                }`}
+              >
+                {aptType === 'bloqueado' ? 'Confirmar Bloqueio' : 'Confirmar Agendamento'}
+              </button>
+            </form>
+
+            {/* Lista de horários do dia */}
+            <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
+              <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
+                Horários de {agendaDate} ({filteredAppointments.length})
+              </div>
+              <div className="divide-y divide-[#5A1824]/10">
+                {filteredAppointments.map((apt) => {
+                  const barber = barbers.find((b) => b.id === apt.barber_id);
+                  const isBlocked = apt.status === 'bloqueado';
+                  const isDone = apt.status === 'concluido';
+                  return (
+                    <div
+                      key={apt.id}
+                      className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        isBlocked ? 'bg-rose-50/70' : isDone ? 'bg-emerald-50/50' : 'hover:bg-[#FAF6F0]/60'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="px-3 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#C5A059]/30 text-center shrink-0">
+                          <p className="text-xs font-bold flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-[#C5A059]" />
+                            {apt.start_time}
+                          </p>
+                          <p className="text-[10px] text-[#5A1824]/50">até {apt.end_time}</p>
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="font-bold text-sm">
+                              {isBlocked ? 'HORÁRIO BLOQUEADO' : apt.client_name}
+                            </h4>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                isBlocked
+                                  ? 'bg-rose-200 text-rose-800'
+                                  : isDone
+                                  ? 'bg-emerald-200 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {apt.status}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#5A1824]/70 mt-0.5">
+                            {apt.service_name} • Barbeiro: <strong>{barber?.name || '-'}</strong>
+                          </p>
+                          {apt.notes && (
+                            <p className="text-xs text-[#5A1824]/60 italic mt-0.5">{apt.notes}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-end sm:self-center">
+                        {!isBlocked && !isDone && (
+                          <button
+                            onClick={() => handleSendAppointmentToPDV(apt)}
+                            className="px-3 py-1.5 rounded-lg bg-[#5A1824] text-[#C5A059] text-xs font-bold flex items-center gap-1 hover:brightness-110"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>Enviar p/ PDV</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleDeleteAppointment(apt.id)}
+                          className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                          title="Excluir"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {filteredAppointments.length === 0 && (
+                  <p className="px-4 py-8 text-center text-sm text-[#5A1824]/50">
+                    Nenhum agendamento ou bloqueio para esta data.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ================= ABA: PDV ================= */}
         {activeTab === 'pdv' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Catálogo */}
             <div className="lg:col-span-2 space-y-4">
               <div>
                 <h2 className="font-serif text-2xl font-bold">Lançamentos (PDV)</h2>
@@ -1065,7 +1580,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Carrinho / Comanda */}
             <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/40 shadow-md space-y-4 h-fit">
               <h3 className="font-serif font-bold text-lg border-b border-[#5A1824]/10 pb-2">
                 Comanda Atual
@@ -1136,7 +1650,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* Desconto */}
               <div className="flex gap-2 items-center">
                 <select
                   value={discountType}
@@ -1155,7 +1668,6 @@ export default function App() {
                 />
               </div>
 
-              {/* Pagamento e Status */}
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={paymentMethod}
@@ -1312,7 +1824,6 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Lançar Despesa */}
               <form
                 onSubmit={handleAddExpense}
                 className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-3"
@@ -1354,7 +1865,6 @@ export default function App() {
                 </button>
               </form>
 
-              {/* Movimentação de Caixa */}
               <form
                 onSubmit={handleAddCashMovement}
                 className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-3"
@@ -1394,7 +1904,6 @@ export default function App() {
               </form>
             </div>
 
-            {/* Comissões */}
             <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-4">
               <h3 className="font-serif font-bold text-lg">Comissões Pendentes</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1468,7 +1977,6 @@ export default function App() {
               </p>
             </div>
 
-            {/* Edição da Equipe (Comissão) */}
             <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-4">
               <h3 className="font-serif font-bold text-lg">Equipe & Comissões</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1548,7 +2056,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Formulário de Novo Serviço / Produto */}
             <form
               onSubmit={handleSaveCatalogItem}
               className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-3"
@@ -1587,9 +2094,7 @@ export default function App() {
               </button>
             </form>
 
-            {/* Duas tabelas separadas: Serviços e Produtos */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Tabela de Serviços */}
               <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
                 <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
                   Serviços ({catalog.filter((i) => i.category === 'servico').length})
@@ -1629,7 +2134,6 @@ export default function App() {
                 </table>
               </div>
 
-              {/* Tabela de Produtos */}
               <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
                 <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
                   Produtos ({catalog.filter((i) => i.category === 'produto').length})

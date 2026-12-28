@@ -758,8 +758,11 @@ export default function App() {
   // --- Fornecedores / Contas a Pagar ---
   const handleAddSupplierBill = async (e) => {
     e.preventDefault();
-    const total = Number(billTotal);
-    if (!billSupplier.trim() || !total || total <= 0) return;
+    const total = Number(String(billTotal).replace(',', '.'));
+    if (!billSupplier.trim() || isNaN(total) || total <= 0) {
+      showToast('Informe um fornecedor e um valor válido.', 'error');
+      return;
+    }
     try {
       const { data, error } = await supabase
         .from('supplier_bills')
@@ -782,7 +785,8 @@ export default function App() {
       setBillTotal('');
       showToast('Conta de fornecedor registrada!');
     } catch (err) {
-      showToast('Erro ao salvar conta de fornecedor.', 'error');
+      console.error('Erro ao salvar conta de fornecedor:', err);
+      showToast(`Erro: ${err?.message || 'verifique a tabela supplier_bills no Supabase'}`, 'error');
     }
   };
 
@@ -2319,38 +2323,58 @@ export default function App() {
                 )}
                 {itemCategory !== 'servico' && (
                   <>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={itemCostPrice}
-                      onChange={(e) => setItemCostPrice(e.target.value)}
-                      placeholder="Preço de Custo (R$)"
-                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      value={itemStockQty}
-                      onChange={(e) => setItemStockQty(e.target.value)}
-                      placeholder="Qtd. Fechado"
-                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      value={itemInUseQty}
-                      onChange={(e) => setItemInUseQty(e.target.value)}
-                      placeholder="Qtd. Em Uso"
-                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      value={itemMinStock}
-                      onChange={(e) => setItemMinStock(e.target.value)}
-                      placeholder="Estoque Mínimo"
-                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
-                    />
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-[#5A1824]/70 mb-1">
+                        Preço de Custo (R$)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={itemCostPrice}
+                        onChange={(e) => setItemCostPrice(e.target.value)}
+                        placeholder="Ex: 15,00"
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-[#5A1824]/70 mb-1">
+                        Qtd. Fechado (Prateleira)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={itemStockQty}
+                        onChange={(e) => setItemStockQty(e.target.value)}
+                        placeholder="0"
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-[#5A1824]/70 mb-1">
+                        Qtd. Em Uso (Bancada)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={itemInUseQty}
+                        onChange={(e) => setItemInUseQty(e.target.value)}
+                        placeholder="0"
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-[#5A1824]/70 mb-1">
+                        Estoque Mínimo (Alerta)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={itemMinStock}
+                        onChange={(e) => setItemMinStock(e.target.value)}
+                        placeholder="5"
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                      />
+                    </div>
                   </>
                 )}
                 <button

@@ -113,6 +113,7 @@ export default function App() {
 
   // Estado de edição de comissão da equipe
   const [editingCommissions, setEditingCommissions] = useState({});
+  const [editingProductCommissions, setEditingProductCommissions] = useState({});
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
@@ -140,6 +141,7 @@ export default function App() {
                 name: profile.name,
                 role: profile.role,
                 commission_rate: Number(profile.commission_rate) || 50,
+                product_commission_rate: Number(profile.product_commission_rate) ?? 15,
               }
             : {
                 id: sessionUser.id,
@@ -147,6 +149,7 @@ export default function App() {
                 name: sessionUser.email.split('@')[0],
                 role: 'barber',
                 commission_rate: 50,
+                product_commission_rate: 15,
               };
 
           setCurrentUser(userObj);
@@ -516,22 +519,47 @@ export default function App() {
 
   // --- Equipe: atualizar comissão (%) no Supabase ---
   const handleUpdateBarberCommission = async (barberId) => {
-    const rawValue = editingCommissions[barberId];
-    const rate = Number(rawValue);
-    if (isNaN(rate) || rate < 0 || rate > 100) {
-      showToast('Informe uma comissão válida entre 0% e 100%.', 'error');
+    const barber = barbers.find((b) => b.id === barberId);
+    const serviceRate = Number(
+      editingCommissions[barberId] !== undefined
+        ? editingCommissions[barberId]
+        : (barber?.commission_rate ?? 50)
+    );
+    const productRate = Number(
+      editingProductCommissions[barberId] !== undefined
+        ? editingProductCommissions[barberId]
+        : (barber?.product_commission_rate ?? 15)
+    );
+
+    if (
+      isNaN(serviceRate) ||
+      serviceRate < 0 ||
+      serviceRate > 100 ||
+      isNaN(productRate) ||
+      productRate < 0 ||
+      productRate > 100
+    ) {
+      showToast('Informe comissões válidas entre 0% e 100%.', 'error');
       return;
     }
+
     try {
       const { error } = await supabase
         .from('profiles')
-        .update({ commission_rate: rate })
+        .update({
+          commission_rate: serviceRate,
+          product_commission_rate: productRate,
+        })
         .eq('id', barberId);
       if (error) throw error;
       setBarbers((prev) =>
-        prev.map((b) => (b.id === barberId ? { ...b, commission_rate: rate } : b))
+        prev.map((b) =>
+          b.id === barberId
+            ? { ...b, commission_rate: serviceRate, product_commission_rate: productRate }
+            : b
+        )
       );
-      showToast('Comissão atualizada com sucesso!');
+      showToast('Comissões de serviço e produto atualizadas!');
     } catch (err) {
       console.error('Erro ao atualizar comissão:', err);
       showToast('Erro ao atualizar comissão no Supabase.', 'error');
@@ -1371,10 +1399,36 @@ export default function App() {
               <h3 className="font-serif font-bold text-lg">Comissões Pendentes</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {barbers.map((b) => {
-                  const unpaidTotal = sales
-                    .filter((s) => s.barber_id === b.id && s.status === 'Pago' && !s.commission_paid)
-                    .reduce((acc, s) => acc + Number(s.total), 0);
-                  const commValue = (unpaidTotal * (Number(b.commission_rate) || 50)) / 100;
+                  const serviceRate = Number(b.commission_rate ?? 50);
+                  const productRate = Number(b.product_commission_rate ?? 15);
+                  const unpaidSales = sales.filter(
+                    (s) => s.barber_id === b.id && s.status === 'Pago' && !s.commission_paid
+                  );
+
+                  let serviceTotal = 0;
+                  let productTotal = 0;
+                  unpaidSales.forEach((s) => {
+                    const items = Array.isArray(s.items) ? s.items : [];
+                    const saleSubtotal =
+                      Number(s.subtotal) ||
+                      items.reduce((acc, i) => acc + Number(i.price) * i.qty, 0);
+                    const discountRatio =
+                      saleSubtotal > 0 ? Number(s.total) / saleSubtotal : 1;
+
+                    items.forEach((i) => {
+                      const itemNet = Number(i.price) * i.qty * discountRatio;
+                      if (i.category === 'produto') {
+                        productTotal += itemNet;
+                      } else {
+                        serviceTotal += itemNet;
+                      }
+                    });
+                  });
+
+                  const serviceComm = (serviceTotal * serviceRate) / 100;
+                  const productComm = (productTotal * productRate) / 100;
+                  const commValue = serviceComm + productComm;
+
                   return (
                     <div
                       key={b.id}
@@ -1382,10 +1436,13 @@ export default function App() {
                     >
                       <div>
                         <h4 className="font-bold">{b.name}</h4>
-                        <p className="text-xs text-[#5A1824]/70">
-                          Comissão: {b.commission_rate || 50}%
+                        <p className="text-xs text-[#5A1824]/70 mt-0.5">
+                          Serviços ({serviceRate}%): {formatCurrency(serviceComm)}
                         </p>
-                        <p className="text-xl font-bold mt-1">{formatCurrency(commValue)}</p>
+                        <p className="text-xs text-[#5A1824]/70">
+                          Produtos ({productRate}%): {formatCurrency(productComm)}
+                        </p>
+                        <p className="text-xl font-bold mt-1.5">{formatCurrency(commValue)}</p>
                       </div>
                       <button
                         onClick={() => handlePayBarberCommission(b.id)}
@@ -1416,10 +1473,14 @@ export default function App() {
               <h3 className="font-serif font-bold text-lg">Equipe & Comissões</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {barbers.map((b) => {
-                  const inputVal =
+                  const serviceInputVal =
                     editingCommissions[b.id] !== undefined
                       ? editingCommissions[b.id]
                       : String(b.commission_rate ?? 50);
+                  const productInputVal =
+                    editingProductCommissions[b.id] !== undefined
+                      ? editingProductCommissions[b.id]
+                      : String(b.product_commission_rate ?? 15);
                   return (
                     <div
                       key={b.id}
@@ -1432,33 +1493,55 @@ export default function App() {
                             {b.role === 'admin' ? 'Administrador' : 'Barbeiro'}
                           </span>
                         </div>
-                        <span className="text-xs font-bold px-2 py-1 rounded-full bg-white border border-[#C5A059]/30">
-                          {b.commission_rate ?? 50}%
+                        <span className="text-[11px] font-bold px-2 py-1 rounded-full bg-white border border-[#C5A059]/30">
+                          S: {b.commission_rate ?? 50}% | P: {b.product_commission_rate ?? 15}%
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={inputVal}
-                          onChange={(e) =>
-                            setEditingCommissions((prev) => ({
-                              ...prev,
-                              [b.id]: e.target.value,
-                            }))
-                          }
-                          className="flex-1 px-3 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
-                          placeholder="% comissão"
-                        />
-                        <button
-                          onClick={() => handleUpdateBarberCommission(b.id)}
-                          className="px-3 py-2 rounded-lg bg-[#5A1824] text-[#C5A059] text-xs font-bold hover:brightness-110 flex items-center gap-1"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          <span>Salvar</span>
-                        </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-[#5A1824]/60 mb-1">
+                            Serviços (%)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={serviceInputVal}
+                            onChange={(e) =>
+                              setEditingCommissions((prev) => ({
+                                ...prev,
+                                [b.id]: e.target.value,
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-[#5A1824]/60 mb-1">
+                            Produtos (%)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={productInputVal}
+                            onChange={(e) =>
+                              setEditingProductCommissions((prev) => ({
+                                ...prev,
+                                [b.id]: e.target.value,
+                              }))
+                            }
+                            className="w-full px-3 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
+                          />
+                        </div>
                       </div>
+                      <button
+                        onClick={() => handleUpdateBarberCommission(b.id)}
+                        className="w-full py-2 rounded-lg bg-[#5A1824] text-[#C5A059] text-xs font-bold hover:brightness-110 flex items-center justify-center gap-1.5"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Salvar Comissões</span>
+                      </button>
                     </div>
                   );
                 })}

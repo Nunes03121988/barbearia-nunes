@@ -27,19 +27,22 @@ import {
   Ban,
   Bell,
   Send,
+  Package,
+  Truck,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import LoginScreen from './components/LoginScreen';
 
 const INITIAL_CATALOG = [
-  { id: 'c1', name: 'Corte Degradê', category: 'servico', price: 35, stock_qty: 0, min_stock: 0, active: true },
-  { id: 'c2', name: 'Corte Social', category: 'servico', price: 30, stock_qty: 0, min_stock: 0, active: true },
-  { id: 'c3', name: 'Barba Completa', category: 'servico', price: 25, stock_qty: 0, min_stock: 0, active: true },
-  { id: 'c4', name: 'Corte + Barba (Combo)', category: 'servico', price: 55, stock_qty: 0, min_stock: 0, active: true },
-  { id: 'c5', name: 'Sobrancelha na Navalha', category: 'servico', price: 10, stock_qty: 0, min_stock: 0, active: true },
-  { id: 'c6', name: 'Pomada Modeladora Matte', category: 'produto', price: 35, stock_qty: 10, min_stock: 3, active: true },
-  { id: 'c7', name: 'Óleo para Barba', category: 'produto', price: 30, stock_qty: 8, min_stock: 2, active: true },
-  { id: 'c8', name: 'Minoxidil 5%', category: 'produto', price: 65, stock_qty: 5, min_stock: 2, active: true },
+  { id: 'c1', name: 'Corte Degradê', category: 'servico', price: 35, stock_qty: 0, in_use_qty: 0, min_stock: 0, active: true },
+  { id: 'c2', name: 'Corte Social', category: 'servico', price: 30, stock_qty: 0, in_use_qty: 0, min_stock: 0, active: true },
+  { id: 'c3', name: 'Barba Completa', category: 'servico', price: 25, stock_qty: 0, in_use_qty: 0, min_stock: 0, active: true },
+  { id: 'c4', name: 'Corte + Barba (Combo)', category: 'servico', price: 55, stock_qty: 0, in_use_qty: 0, min_stock: 0, active: true },
+  { id: 'c5', name: 'Sobrancelha na Navalha', category: 'servico', price: 10, stock_qty: 0, in_use_qty: 0, min_stock: 0, active: true },
+  { id: 'c6', name: 'Pomada Modeladora Matte', category: 'produto', price: 35, stock_qty: 10, in_use_qty: 1, min_stock: 3, active: true },
+  { id: 'c7', name: 'Óleo para Barba', category: 'produto', price: 30, stock_qty: 8, in_use_qty: 0, min_stock: 2, active: true },
+  { id: 'c8', name: 'Minoxidil 5%', category: 'produto', price: 65, stock_qty: 5, in_use_qty: 0, min_stock: 2, active: true },
 ];
 
 const PAYMENT_METHODS = ['Pix', 'Dinheiro', 'Cartão de Débito', 'Cartão de Crédito'];
@@ -80,7 +83,15 @@ export default function App() {
   const [expenses, setExpenses] = useState([]);
   const [cashMovements, setCashMovements] = useState([]);
   const [appointments, setAppointments] = useState([]);
+  const [supplierBills, setSupplierBills] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
+
+  // Estado de Contas a Pagar (Fornecedores)
+  const [billSupplier, setBillSupplier] = useState('');
+  const [billDesc, setBillDesc] = useState('');
+  const [billTotal, setBillTotal] = useState('');
+  const [billDueDate, setBillDueDate] = useState(getTodayISO());
+  const [partialPayAmounts, setPartialPayAmounts] = useState({});
 
   // Estado da Agenda & Notificações em tempo real
   const [agendaDate, setAgendaDate] = useState(getTodayISO());
@@ -127,6 +138,10 @@ export default function App() {
   const [itemName, setItemName] = useState('');
   const [itemCategory, setItemCategory] = useState('servico');
   const [itemPrice, setItemPrice] = useState('');
+  const [itemCostPrice, setItemCostPrice] = useState('');
+  const [itemStockQty, setItemStockQty] = useState('0');
+  const [itemMinStock, setItemMinStock] = useState('5');
+  const [itemInUseQty, setItemInUseQty] = useState('0');
 
   // Estado de Filtro de Período (Visão Geral / Histórico)
   const [filterStartDate, setFilterStartDate] = useState('');
@@ -197,7 +212,7 @@ export default function App() {
     if (!currentUser) return;
     setLoadingData(true);
     try {
-      const [pRes, catRes, cliRes, sRes, eRes, cmRes, aptRes] = await Promise.all([
+      const [pRes, catRes, cliRes, sRes, eRes, cmRes, aptRes, sbRes] = await Promise.all([
         supabase.from('profiles').select('*').order('name'),
         supabase.from('catalog').select('*').order('category').order('name'),
         supabase.from('clients').select('*').order('name'),
@@ -205,6 +220,7 @@ export default function App() {
         supabase.from('expenses').select('*').order('created_at', { ascending: false }),
         supabase.from('cash_movements').select('*').order('created_at', { ascending: false }),
         supabase.from('appointments').select('*').order('date').order('start_time'),
+        supabase.from('supplier_bills').select('*').order('due_date', { ascending: true }),
       ]);
 
       if (pRes.data && pRes.data.length > 0) {
@@ -228,6 +244,7 @@ export default function App() {
       setExpenses(eRes.data || []);
       setCashMovements(cmRes.data || []);
       setAppointments(aptRes.data || []);
+      setSupplierBills(sbRes.data || []);
     } catch (err) {
       console.error('Erro ao carregar dados:', err);
       showToast('Erro ao sincronizar com o banco de dados.', 'error');
@@ -451,10 +468,30 @@ export default function App() {
       const { data, error } = await supabase.from('sales').insert([newSalePayload]).select().single();
       if (error) throw error;
       setSales((prev) => [data, ...prev]);
+
+      // Baixa automática no estoque fechado para produtos vendidos
+      const soldProducts = cart.filter((i) => i.category === 'produto');
+      for (const sp of soldProducts) {
+        const currentItem = catalog.find((c) => c.id === sp.id);
+        if (currentItem) {
+          const newQty = Math.max(0, Number(currentItem.stock_qty || 0) - sp.qty);
+          await supabase.from('catalog').update({ stock_qty: newQty }).eq('id', sp.id);
+        }
+      }
+      if (soldProducts.length > 0) {
+        setCatalog((prev) =>
+          prev.map((c) => {
+            const sp = soldProducts.find((p) => p.id === c.id);
+            if (!sp) return c;
+            return { ...c, stock_qty: Math.max(0, Number(c.stock_qty || 0) - sp.qty) };
+          })
+        );
+      }
+
       setCart([]);
       setDiscountValue('');
       setSelectedClientId('');
-      showToast('Venda registrada e sincronizada!');
+      showToast('Venda registrada e estoque atualizado!');
     } catch (err) {
       console.error('Erro ao salvar venda:', err);
       showToast('Erro ao salvar venda no Supabase.', 'error');
@@ -599,32 +636,47 @@ export default function App() {
       setCashValue('');
       showToast('Movimentação registrada!');
     } catch (err) {
-      showToast('Erro ao registrar caixa.', 'error');
+      showToast('Erro ao registrar movimentação de caixa.', 'error');
     }
   };
 
-  // --- Catálogo (Serviços e Produtos) ---
+  // --- Catálogo (Serviços, Produtos e Insumos) ---
   const handleSaveCatalogItem = async (e) => {
     e.preventDefault();
-    const price = Number(itemPrice);
-    if (!itemName.trim() || !price) return;
+    const price = itemCategory === 'insumo' ? 0 : Number(itemPrice || 0);
+    const cost_price = Number(itemCostPrice || 0);
+    const stock_qty = itemCategory === 'servico' ? 0 : Number(itemStockQty || 0);
+    const min_stock = itemCategory === 'servico' ? 0 : Number(itemMinStock || 0);
+    const in_use_qty = itemCategory === 'servico' ? 0 : Number(itemInUseQty || 0);
+
+    if (!itemName.trim()) return;
+    if (itemCategory !== 'insumo' && !price) return;
+
+    const itemPayload = {
+      name: itemName.trim(),
+      category: itemCategory,
+      price,
+      cost_price,
+      stock_qty,
+      min_stock,
+      in_use_qty,
+    };
+
     try {
       if (editingItemId) {
         const { error } = await supabase
           .from('catalog')
-          .update({ name: itemName.trim(), category: itemCategory, price })
+          .update(itemPayload)
           .eq('id', editingItemId);
         if (error) throw error;
         setCatalog((prev) =>
-          prev.map((i) =>
-            i.id === editingItemId ? { ...i, name: itemName.trim(), category: itemCategory, price } : i
-          )
+          prev.map((i) => (i.id === editingItemId ? { ...i, ...itemPayload } : i))
         );
         showToast('Item atualizado!');
       } else {
         const { data, error } = await supabase
           .from('catalog')
-          .insert([{ name: itemName.trim(), category: itemCategory, price, active: true }])
+          .insert([{ ...itemPayload, active: true }])
           .select()
           .single();
         if (error) throw error;
@@ -634,6 +686,10 @@ export default function App() {
       setEditingItemId(null);
       setItemName('');
       setItemPrice('');
+      setItemCostPrice('');
+      setItemStockQty('0');
+      setItemMinStock('5');
+      setItemInUseQty('0');
     } catch (err) {
       showToast('Erro ao salvar no catálogo.', 'error');
     }
@@ -643,7 +699,138 @@ export default function App() {
     setEditingItemId(item.id);
     setItemName(item.name);
     setItemCategory(item.category);
-    setItemPrice(String(item.price));
+    setItemPrice(String(item.price ?? ''));
+    setItemCostPrice(String(item.cost_price ?? '0'));
+    setItemStockQty(String(item.stock_qty ?? '0'));
+    setItemMinStock(String(item.min_stock ?? '5'));
+    setItemInUseQty(String(item.in_use_qty ?? '0'));
+  };
+
+  // Transferir 1 unidade do Estoque Fechado para Em Uso (Bancada)
+  const handleMoveToInUse = async (item) => {
+    if (!isAdmin) return;
+    const currentClosed = Number(item.stock_qty || 0);
+    const currentInUse = Number(item.in_use_qty || 0);
+    if (currentClosed <= 0) {
+      showToast('Não há unidades fechadas no estoque para abrir.', 'error');
+      return;
+    }
+    try {
+      const nextClosed = currentClosed - 1;
+      const nextInUse = currentInUse + 1;
+      const { error } = await supabase
+        .from('catalog')
+        .update({ stock_qty: nextClosed, in_use_qty: nextInUse })
+        .eq('id', item.id);
+      if (error) throw error;
+      setCatalog((prev) =>
+        prev.map((c) =>
+          c.id === item.id ? { ...c, stock_qty: nextClosed, in_use_qty: nextInUse } : c
+        )
+      );
+      showToast(`1x ${item.name} movido para "Em uso"!`);
+    } catch (err) {
+      showToast('Erro ao transferir para uso.', 'error');
+    }
+  };
+
+  // Dar baixa em 1 unidade do estoque Em Uso (frasco acabou)
+  const handleFinishInUse = async (item) => {
+    if (!isAdmin) return;
+    const currentInUse = Number(item.in_use_qty || 0);
+    if (currentInUse <= 0) return;
+    try {
+      const nextInUse = currentInUse - 1;
+      const { error } = await supabase
+        .from('catalog')
+        .update({ in_use_qty: nextInUse })
+        .eq('id', item.id);
+      if (error) throw error;
+      setCatalog((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, in_use_qty: nextInUse } : c))
+      );
+      showToast(`1x ${item.name} finalizado na bancada.`);
+    } catch (err) {
+      showToast('Erro ao dar baixa no uso.', 'error');
+    }
+  };
+
+  // --- Fornecedores / Contas a Pagar ---
+  const handleAddSupplierBill = async (e) => {
+    e.preventDefault();
+    const total = Number(billTotal);
+    if (!billSupplier.trim() || !total || total <= 0) return;
+    try {
+      const { data, error } = await supabase
+        .from('supplier_bills')
+        .insert([
+          {
+            supplier_name: billSupplier.trim(),
+            description: billDesc.trim(),
+            total_amount: total,
+            paid_amount: 0,
+            due_date: billDueDate || null,
+            status: 'pendente',
+          },
+        ])
+        .select()
+        .single();
+      if (error) throw error;
+      setSupplierBills((prev) => [...prev, data]);
+      setBillSupplier('');
+      setBillDesc('');
+      setBillTotal('');
+      showToast('Conta de fornecedor registrada!');
+    } catch (err) {
+      showToast('Erro ao salvar conta de fornecedor.', 'error');
+    }
+  };
+
+  const handlePaySupplierBill = async (bill, customAmount = null) => {
+    const total = Number(bill.total_amount || 0);
+    const alreadyPaid = Number(bill.paid_amount || 0);
+    const remaining = Math.max(0, total - alreadyPaid);
+    const payNow = customAmount !== null ? Number(customAmount) : remaining;
+
+    if (!payNow || payNow <= 0) {
+      showToast('Informe um valor válido para pagamento.', 'error');
+      return;
+    }
+
+    const nextPaid = Math.min(total, alreadyPaid + payNow);
+    const nextStatus = nextPaid >= total ? 'pago' : 'parcial';
+
+    try {
+      const { error } = await supabase
+        .from('supplier_bills')
+        .update({ paid_amount: nextPaid, status: nextStatus })
+        .eq('id', bill.id);
+      if (error) throw error;
+      setSupplierBills((prev) =>
+        prev.map((b) =>
+          b.id === bill.id ? { ...b, paid_amount: nextPaid, status: nextStatus } : b
+        )
+      );
+      setPartialPayAmounts((prev) => ({ ...prev, [bill.id]: '' }));
+      showToast(
+        nextStatus === 'pago'
+          ? `Conta com ${bill.supplier_name} quitada!`
+          : `Pagamento de ${formatCurrency(payNow)} registrado!`
+      );
+    } catch (err) {
+      showToast('Erro ao registrar pagamento.', 'error');
+    }
+  };
+
+  const handleDeleteSupplierBill = async (id) => {
+    try {
+      const { error } = await supabase.from('supplier_bills').delete().eq('id', id);
+      if (error) throw error;
+      setSupplierBills((prev) => prev.filter((b) => b.id !== id));
+      showToast('Conta removida.');
+    } catch (err) {
+      showToast('Erro ao remover conta.', 'error');
+    }
   };
 
   const handleDeleteCatalogItem = async (id) => {
@@ -891,6 +1078,7 @@ export default function App() {
   // Filtros do PDV e Clientes
   const filteredCatalog = useMemo(() => {
     return catalog.filter((item) => {
+      if (item.category === 'insumo') return false;
       const matchCat = pdvCategory === 'todos' || item.category === pdvCategory;
       const matchSearch = item.name.toLowerCase().includes(pdvSearch.toLowerCase());
       return matchCat && matchSearch;
@@ -915,7 +1103,8 @@ export default function App() {
         { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
         { id: 'clients', label: 'Clientes (CRM)', icon: Users },
         { id: 'finance', label: 'Financeiro & Caixa', icon: Wallet },
-        { id: 'services', label: 'Serviços & Equipe', icon: Scissors },
+        { id: 'suppliers', label: 'Fornecedores', icon: Truck },
+        { id: 'services', label: 'Serviços & Estoque', icon: Scissors },
       ];
     }
     return [
@@ -1593,6 +1782,17 @@ export default function App() {
                         {item.category === 'servico' ? 'Serviço' : 'Produto'}
                       </span>
                       <h4 className="font-bold text-sm mt-1">{item.name}</h4>
+                      {item.category === 'produto' && (
+                        <p
+                          className={`text-[10px] font-bold mt-1 ${
+                            (item.stock_qty ?? 0) <= (item.min_stock ?? 0)
+                              ? 'text-rose-600'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          Estoque: {item.stock_qty ?? 0} un.
+                        </p>
+                      )}
                     </div>
                     <div className="mt-3 flex items-center justify-between">
                       <span className="font-serif font-bold text-base">{formatCurrency(item.price)}</span>
@@ -2083,117 +2283,422 @@ export default function App() {
 
             <form
               onSubmit={handleSaveCatalogItem}
-              className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-3"
+              className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-3"
             >
-              <input
-                type="text"
-                required
-                value={itemName}
-                onChange={(e) => setItemName(e.target.value)}
-                placeholder="Nome do serviço ou produto"
-                className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
-              />
-              <select
-                value={itemCategory}
-                onChange={(e) => setItemCategory(e.target.value)}
-                className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
-              >
-                <option value="servico">Serviço</option>
-                <option value="produto">Produto</option>
-              </select>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={itemPrice}
-                onChange={(e) => setItemPrice(e.target.value)}
-                placeholder="Preço (R$)"
-                className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
-              />
-              <button
-                type="submit"
-                className="px-4 py-2.5 rounded-xl bg-[#5A1824] text-[#C5A059] font-bold text-sm flex items-center justify-center gap-2 hover:brightness-110"
-              >
-                <Save className="w-4 h-4" />
-                <span>{editingItemId ? 'Salvar Alteração' : 'Adicionar ao Catálogo'}</span>
-              </button>
+              <h3 className="font-serif font-bold text-base">
+                {editingItemId ? 'Editar Item / Estoque' : 'Cadastrar Serviço, Produto ou Insumo'}
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={itemName}
+                  onChange={(e) => setItemName(e.target.value)}
+                  placeholder="Nome do item"
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+                <select
+                  value={itemCategory}
+                  onChange={(e) => setItemCategory(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                >
+                  <option value="servico">Serviço</option>
+                  <option value="produto">Produto (Venda + Uso)</option>
+                  <option value="insumo">Insumo (Só Uso Interno)</option>
+                </select>
+                {itemCategory !== 'insumo' && (
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={itemPrice}
+                    onChange={(e) => setItemPrice(e.target.value)}
+                    placeholder="Preço de Venda (R$)"
+                    className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                  />
+                )}
+                {itemCategory !== 'servico' && (
+                  <>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={itemCostPrice}
+                      onChange={(e) => setItemCostPrice(e.target.value)}
+                      placeholder="Preço de Custo (R$)"
+                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      value={itemStockQty}
+                      onChange={(e) => setItemStockQty(e.target.value)}
+                      placeholder="Qtd. Fechado"
+                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      value={itemInUseQty}
+                      onChange={(e) => setItemInUseQty(e.target.value)}
+                      placeholder="Qtd. Em Uso"
+                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      value={itemMinStock}
+                      onChange={(e) => setItemMinStock(e.target.value)}
+                      placeholder="Estoque Mínimo"
+                      className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                    />
+                  </>
+                )}
+                <button
+                  type="submit"
+                  className="px-4 py-2.5 rounded-xl bg-[#5A1824] text-[#C5A059] font-bold text-sm flex items-center justify-center gap-2 hover:brightness-110"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{editingItemId ? 'Salvar Alteração' : 'Adicionar'}</span>
+                </button>
+              </div>
             </form>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 gap-6">
               <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
                 <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
                   Serviços ({catalog.filter((i) => i.category === 'servico').length})
                 </div>
-                <table className="w-full text-sm text-left">
-                  <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
-                    <tr>
-                      <th className="px-4 py-3">Nome</th>
-                      <th className="px-4 py-3 text-right">Preço</th>
-                      <th className="px-4 py-3 text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#5A1824]/10">
-                    {catalog
-                      .filter((i) => i.category === 'servico')
-                      .map((item) => (
-                        <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
-                          <td className="px-4 py-3 font-semibold">{item.name}</td>
-                          <td className="px-4 py-3 text-right font-bold">{formatCurrency(item.price)}</td>
-                          <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
-                            <button
-                              onClick={() => handleEditCatalogItem(item)}
-                              className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteCatalogItem(item.id)}
-                              className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
+                      <tr>
+                        <th className="px-4 py-3">Nome</th>
+                        <th className="px-4 py-3 text-right">Preço</th>
+                        <th className="px-4 py-3 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#5A1824]/10">
+                      {catalog
+                        .filter((i) => i.category === 'servico')
+                        .map((item) => (
+                          <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
+                            <td className="px-4 py-3 font-semibold">{item.name}</td>
+                            <td className="px-4 py-3 text-right font-bold">{formatCurrency(item.price)}</td>
+                            <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                              <button
+                                onClick={() => handleEditCatalogItem(item)}
+                                className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteCatalogItem(item.id)}
+                                className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
-                <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
-                  Produtos ({catalog.filter((i) => i.category === 'produto').length})
+                <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base flex items-center gap-2">
+                  <Package className="w-4 h-4" />
+                  <span>
+                    Estoque: Produtos & Insumos ({catalog.filter((i) => i.category !== 'servico').length})
+                  </span>
                 </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
+                      <tr>
+                        <th className="px-4 py-3">Item</th>
+                        <th className="px-4 py-3">Tipo</th>
+                        <th className="px-4 py-3 text-right">Custo</th>
+                        <th className="px-4 py-3 text-right">Venda</th>
+                        <th className="px-4 py-3 text-center">Fechado</th>
+                        <th className="px-4 py-3 text-center">Em Uso (Bancada)</th>
+                        <th className="px-4 py-3 text-right">Ações de Estoque</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#5A1824]/10">
+                      {catalog
+                        .filter((i) => i.category !== 'servico')
+                        .map((item) => {
+                          const closed = Number(item.stock_qty || 0);
+                          const inUse = Number(item.in_use_qty || 0);
+                          const min = Number(item.min_stock || 0);
+                          const lowStock = closed <= min;
+                          return (
+                            <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
+                              <td className="px-4 py-3 font-semibold">{item.name}</td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                    item.category === 'insumo'
+                                      ? 'bg-sky-100 text-sky-800'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  }`}
+                                >
+                                  {item.category === 'insumo' ? 'Uso Interno' : 'Venda'}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right text-xs text-[#5A1824]/70">
+                                {formatCurrency(item.cost_price || 0)}
+                              </td>
+                              <td className="px-4 py-3 text-right font-bold">
+                                {item.category === 'insumo' ? '-' : formatCurrency(item.price)}
+                              </td>
+                              <td className="px-4 py-3 text-center">
+                                <span
+                                  className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                                    lowStock
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-[#FAF6F0] text-[#5A1824]'
+                                  }`}
+                                >
+                                  {closed} un.
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-center">
+                                <span
+                                  className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                                    inUse > 0
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : 'bg-gray-100 text-gray-500'
+                                  }`}
+                                >
+                                  {inUse} aberto(s)
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                                <button
+                                  onClick={() => handleMoveToInUse(item)}
+                                  title="Abrir 1 unidade para uso na bancada"
+                                  className="px-2 py-1.5 rounded-lg bg-[#5A1824] text-[#C5A059] text-[11px] font-bold hover:brightness-110 inline-flex items-center gap-1"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                  <span>Abrir +1</span>
+                                </button>
+                                <button
+                                  onClick={() => handleFinishInUse(item)}
+                                  disabled={inUse <= 0}
+                                  title="Dar baixa em 1 unidade que acabou na bancada"
+                                  className="px-2 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-bold hover:bg-amber-700 disabled:opacity-40"
+                                >
+                                  Acabou -1
+                                </button>
+                                <button
+                                  onClick={() => handleEditCatalogItem(item)}
+                                  className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteCatalogItem(item.id)}
+                                  className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= ABA: FORNECEDORES / CONTAS A PAGAR (ADMIN) ================= */}
+        {activeTab === 'suppliers' && isAdmin && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-serif text-2xl font-bold">Fornecedores & Contas a Pagar</h2>
+              <p className="text-sm text-[#5A1824]/70">
+                Controle exclusivo de compras de produtos e pagamentos semanais ou parciais ao fornecedor.
+              </p>
+            </div>
+
+            {/* Resumo */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
+                <p className="text-xs font-bold uppercase text-[#5A1824]/60">Total Comprado</p>
+                <p className="font-serif text-2xl font-bold mt-1">
+                  {formatCurrency(supplierBills.reduce((a, b) => a + Number(b.total_amount || 0), 0))}
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
+                <p className="text-xs font-bold uppercase text-[#5A1824]/60">Já Pago</p>
+                <p className="font-serif text-2xl font-bold mt-1 text-emerald-700">
+                  {formatCurrency(supplierBills.reduce((a, b) => a + Number(b.paid_amount || 0), 0))}
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
+                <p className="text-xs font-bold uppercase text-[#5A1824]/60">Saldo a Pagar</p>
+                <p className="font-serif text-2xl font-bold mt-1 text-rose-700">
+                  {formatCurrency(
+                    supplierBills.reduce(
+                      (a, b) => a + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)),
+                      0
+                    )
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* Nova Conta */}
+            <form
+              onSubmit={handleAddSupplierBill}
+              className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3"
+            >
+              <input
+                type="text"
+                required
+                value={billSupplier}
+                onChange={(e) => setBillSupplier(e.target.value)}
+                placeholder="Fornecedor (ex: Distribuidora X)"
+                className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+              />
+              <input
+                type="text"
+                value={billDesc}
+                onChange={(e) => setBillDesc(e.target.value)}
+                placeholder="Produtos / Observação"
+                className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+              />
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={billTotal}
+                onChange={(e) => setBillTotal(e.target.value)}
+                placeholder="Valor Total (R$)"
+                className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+              />
+              <input
+                type="date"
+                value={billDueDate}
+                onChange={(e) => setBillDueDate(e.target.value)}
+                className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2.5 rounded-xl bg-[#5A1824] text-[#C5A059] font-bold text-sm hover:brightness-110"
+              >
+                + Lançar Conta
+              </button>
+            </form>
+
+            {/* Tabela de Contas */}
+            <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
+              <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
+                Histórico de Contas ({supplierBills.length})
+              </div>
+              <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
                   <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
                     <tr>
-                      <th className="px-4 py-3">Nome</th>
-                      <th className="px-4 py-3 text-right">Preço</th>
-                      <th className="px-4 py-3 text-right">Ações</th>
+                      <th className="px-4 py-3">Fornecedor</th>
+                      <th className="px-4 py-3">Vencimento</th>
+                      <th className="px-4 py-3 text-right">Total</th>
+                      <th className="px-4 py-3 text-right">Pago</th>
+                      <th className="px-4 py-3 text-right">Restante</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 text-right">Registrar Pagamento</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#5A1824]/10">
-                    {catalog
-                      .filter((i) => i.category === 'produto')
-                      .map((item) => (
-                        <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
-                          <td className="px-4 py-3 font-semibold">{item.name}</td>
-                          <td className="px-4 py-3 text-right font-bold">{formatCurrency(item.price)}</td>
-                          <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
-                            <button
-                              onClick={() => handleEditCatalogItem(item)}
-                              className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
+                    {supplierBills.map((bill) => {
+                      const total = Number(bill.total_amount || 0);
+                      const paid = Number(bill.paid_amount || 0);
+                      const remaining = Math.max(0, total - paid);
+                      return (
+                        <tr key={bill.id} className="hover:bg-[#FAF6F0]/60">
+                          <td className="px-4 py-3">
+                            <p className="font-semibold">{bill.supplier_name}</p>
+                            {bill.description && (
+                              <p className="text-xs text-[#5A1824]/60">{bill.description}</p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-xs">{bill.due_date || '-'}</td>
+                          <td className="px-4 py-3 text-right font-semibold">{formatCurrency(total)}</td>
+                          <td className="px-4 py-3 text-right text-emerald-700 font-semibold">
+                            {formatCurrency(paid)}
+                          </td>
+                          <td className="px-4 py-3 text-right text-rose-700 font-bold">
+                            {formatCurrency(remaining)}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                bill.status === 'pago'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : bill.status === 'parcial'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
                             >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteCatalogItem(item.id)}
-                              className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                              {bill.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {bill.status !== 'pago' && (
+                                <>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    placeholder="R$"
+                                    value={partialPayAmounts[bill.id] || ''}
+                                    onChange={(e) =>
+                                      setPartialPayAmounts((prev) => ({
+                                        ...prev,
+                                        [bill.id]: e.target.value,
+                                      }))
+                                    }
+                                    className="w-20 px-2 py-1 rounded-lg bg-[#FAF6F0] border border-[#5A1824]/20 text-xs"
+                                  />
+                                  <button
+                                    onClick={() =>
+                                      handlePaySupplierBill(bill, partialPayAmounts[bill.id])
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-[#5A1824] text-[#C5A059] text-[11px] font-bold"
+                                  >
+                                    Pagar
+                                  </button>
+                                  <button
+                                    onClick={() => handlePaySupplierBill(bill, null)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-bold"
+                                  >
+                                    Quitar
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                onClick={() => handleDeleteSupplierBill(bill.id)}
+                                className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
-                      ))}
+                      );
+                    })}
+                    {supplierBills.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-[#5A1824]/50">
+                          Nenhuma conta de fornecedor lançada.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>

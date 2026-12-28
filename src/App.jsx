@@ -107,6 +107,13 @@ export default function App() {
   const [itemCategory, setItemCategory] = useState('servico');
   const [itemPrice, setItemPrice] = useState('');
 
+  // Estado de Filtro de Período (Visão Geral / Histórico)
+  const [filterStartDate, setFilterStartDate] = useState('');
+  const [filterEndDate, setFilterEndDate] = useState('');
+
+  // Estado de edição de comissão da equipe
+  const [editingCommissions, setEditingCommissions] = useState({});
+
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3200);
@@ -507,19 +514,85 @@ export default function App() {
     }
   };
 
+  // --- Equipe: atualizar comissão (%) no Supabase ---
+  const handleUpdateBarberCommission = async (barberId) => {
+    const rawValue = editingCommissions[barberId];
+    const rate = Number(rawValue);
+    if (isNaN(rate) || rate < 0 || rate > 100) {
+      showToast('Informe uma comissão válida entre 0% e 100%.', 'error');
+      return;
+    }
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ commission_rate: rate })
+        .eq('id', barberId);
+      if (error) throw error;
+      setBarbers((prev) =>
+        prev.map((b) => (b.id === barberId ? { ...b, commission_rate: rate } : b))
+      );
+      showToast('Comissão atualizada com sucesso!');
+    } catch (err) {
+      console.error('Erro ao atualizar comissão:', err);
+      showToast('Erro ao atualizar comissão no Supabase.', 'error');
+    }
+  };
+
+  // --- Atalhos de Período ---
+  const applyDatePreset = (preset) => {
+    const today = new Date();
+    const toISO = (d) => {
+      const offset = d.getTimezoneOffset();
+      return new Date(d.getTime() - offset * 60000).toISOString().split('T')[0];
+    };
+    const todayStr = toISO(today);
+
+    if (preset === 'hoje') {
+      setFilterStartDate(todayStr);
+      setFilterEndDate(todayStr);
+    } else if (preset === '7dias') {
+      const past = new Date(today);
+      past.setDate(today.getDate() - 6);
+      setFilterStartDate(toISO(past));
+      setFilterEndDate(todayStr);
+    } else if (preset === 'mes') {
+      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
+      setFilterStartDate(toISO(firstDay));
+      setFilterEndDate(todayStr);
+    } else {
+      setFilterStartDate('');
+      setFilterEndDate('');
+    }
+  };
+
   // --- Métricas do Dashboard e Financeiro ---
   const todayISO = getTodayISO();
   const isAdmin = currentUser?.role === 'admin';
 
+  // Vendas filtradas por período
+  const filteredSales = useMemo(() => {
+    return sales.filter((s) => {
+      if (filterStartDate && s.date < filterStartDate) return false;
+      if (filterEndDate && s.date > filterEndDate) return false;
+      return true;
+    });
+  }, [sales, filterStartDate, filterEndDate]);
+
   const metrics = useMemo(() => {
-    const paidSales = sales.filter((s) => s.status === 'Pago');
-    const pendingSales = sales.filter((s) => s.status !== 'Pago');
-    const todayPaid = paidSales.filter((s) => s.date === todayISO);
+    const paidSales = filteredSales.filter((s) => s.status === 'Pago');
+    const pendingSales = filteredSales.filter((s) => s.status !== 'Pago');
+    const todayPaid = sales.filter((s) => s.status === 'Pago' && s.date === todayISO);
 
     const revenueTotal = paidSales.reduce((acc, s) => acc + Number(s.total), 0);
     const revenueToday = todayPaid.reduce((acc, s) => acc + Number(s.total), 0);
     const pendingTotal = pendingSales.reduce((acc, s) => acc + Number(s.total), 0);
-    const expensesTotal = expenses.reduce((acc, e) => acc + Number(e.value), 0);
+
+    const filteredExpenses = expenses.filter((e) => {
+      if (filterStartDate && e.date < filterStartDate) return false;
+      if (filterEndDate && e.date > filterEndDate) return false;
+      return true;
+    });
+    const expensesTotal = filteredExpenses.reduce((acc, e) => acc + Number(e.value), 0);
     const netProfit = revenueTotal - expensesTotal;
 
     const suprimentos = cashMovements
@@ -538,75 +611,9 @@ export default function App() {
       netProfit,
       cashBalance,
       todayCount: todayPaid.length,
+      filteredCount: paidSales.length,
     };
-  }, [sales, expenses, cashMovements, todayISO]);
-
-  // Menus conforme o perfil
-  const navItems = isAdmin
-    ? [
-        { id: 'dashboard', label: 'Visão Geral', icon: LayoutDashboard },
-        { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
-        { id: 'clients', label: 'Clientes (CRM)', icon: Users },
-        { id: 'finance', label: 'Financeiro & Caixa', icon: Wallet },
-        { id: 'services', label: 'Serviços & Equipe', icon: Scissors },
-      ]
-    : [
-        { id: 'pdv', label: 'Lançamentos (PDV)', icon: ShoppingCart },
-        { id: 'clients', label: 'Clientes (CRM)', icon: Users },
-      ];
-
-  // Carregamento inicial
-  if (authChecking) {
-    return (
-      <div className="min-h-screen bg-[#FAF6F0] flex items-center justify-center">
-        <div className="text-[#5A1824] font-serif text-lg font-bold animate-pulse">
-          Carregando Barbearia Nunes...
-        </div>
-      </div>
-    );
-  }
-
-  // Tela de Login
-  if (!currentUser) {
-    return (
-      <LoginScreen
-        logoSrc={logoSrc}
-        onLoginSuccess={(user) => {
-          setCurrentUser(user);
-          setActiveTab(user.role === 'admin' ? 'dashboard' : 'pdv');
-        }}
-      />
-    );
-  }
-
-  const filteredCatalog = catalog.filter((item) => {
-    const matchCat = pdvCategory === 'todos' || item.category === pdvCategory;
-    const matchSearch = item.name.toLowerCase().includes(pdvSearch.toLowerCase());
-    return matchCat && matchSearch;
-  });
-
-  const filteredClients = clients.filter(
-    (c) =>
-      c.name.toLowerCase().includes(clientSearch.toLowerCase()) ||
-      (c.phone || '').includes(clientSearch)
-  );
-
-  return (
-    <div className="min-h-screen bg-[#FAF6F0] text-[#5A1824] flex flex-col md:flex-row">
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          className={`fixed bottom-4 right-4 z-50 px-4 py-3 rounded-xl shadow-xl text-sm font-semibold flex items-center gap-2 border ${
-            toast.type === 'error'
-              ? 'bg-rose-600 text-white border-rose-400'
-              : 'bg-[#5A1824] text-[#C5A059] border-[#C5A059]'
-          }`}
-        >
-          {toast.type === 'error' ? <XCircle className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
-          <span>{toast.message}</span>
-        </div>
-      )}
-
+  }, [sales, filteredSales, expenses, cashMovements, todayISO, filterStartDate, filterEndDate]);
       {/* Botão fixo de Sair no canto superior direito (sempre visível no celular e desktop) */}
       <button
         onClick={handleLogout}
@@ -711,11 +718,58 @@ export default function App() {
         {/* ================= ABA: VISÃO GERAL (ADMIN) ================= */}
         {activeTab === 'dashboard' && isAdmin && (
           <div className="space-y-6">
-            <div>
-              <h2 className="font-serif text-2xl font-bold">Visão Geral</h2>
-              <p className="text-sm text-[#5A1824]/70">
-                Resumo em tempo real da Barbearia Nunes (sincronizado com o Supabase).
-              </p>
+            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
+              <div>
+                <h2 className="font-serif text-2xl font-bold">Visão Geral & Histórico</h2>
+                <p className="text-sm text-[#5A1824]/70">
+                  Faturamento por período e histórico completo de vendas e serviços.
+                </p>
+              </div>
+
+              {/* Filtro de Período */}
+              <div className="bg-white rounded-2xl p-3 border border-[#C5A059]/30 shadow-sm flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => applyDatePreset('hoje')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
+                  >
+                    Hoje
+                  </button>
+                  <button
+                    onClick={() => applyDatePreset('7dias')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
+                  >
+                    7 dias
+                  </button>
+                  <button
+                    onClick={() => applyDatePreset('mes')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
+                  >
+                    Este mês
+                  </button>
+                  <button
+                    onClick={() => applyDatePreset('tudo')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#C5A059]/20 text-xs font-bold transition"
+                  >
+                    Tudo
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={filterStartDate}
+                    onChange={(e) => setFilterStartDate(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg bg-[#FAF6F0] border border-[#5A1824]/20 text-xs"
+                  />
+                  <span className="text-xs text-[#5A1824]/50">até</span>
+                  <input
+                    type="date"
+                    value={filterEndDate}
+                    onChange={(e) => setFilterEndDate(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg bg-[#FAF6F0] border border-[#5A1824]/20 text-xs"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -730,20 +784,22 @@ export default function App() {
 
               <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
                 <div className="flex items-center justify-between text-xs font-bold uppercase text-[#5A1824]/60">
-                  <span>Receita Total</span>
+                  <span>Faturamento no Período</span>
                   <TrendingUp className="w-4 h-4 text-emerald-600" />
                 </div>
                 <p className="text-2xl font-bold mt-2 text-emerald-700">{formatCurrency(metrics.revenueTotal)}</p>
-                <p className="text-xs text-amber-700 mt-1">Pendente: {formatCurrency(metrics.pendingTotal)}</p>
+                <p className="text-xs text-amber-700 mt-1">
+                  {metrics.filteredCount} pago(s) • Pendente: {formatCurrency(metrics.pendingTotal)}
+                </p>
               </div>
 
               <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
                 <div className="flex items-center justify-between text-xs font-bold uppercase text-[#5A1824]/60">
-                  <span>Despesas Totais</span>
+                  <span>Despesas no Período</span>
                   <TrendingDown className="w-4 h-4 text-rose-600" />
                 </div>
                 <p className="text-2xl font-bold mt-2 text-rose-700">{formatCurrency(metrics.expensesTotal)}</p>
-                <p className="text-xs text-[#5A1824]/60 mt-1">{expenses.length} lançamento(s)</p>
+                <p className="text-xs text-[#5A1824]/60 mt-1">{expenses.length} lançamento(s) totais</p>
               </div>
 
               <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm">
@@ -756,10 +812,12 @@ export default function App() {
               </div>
             </div>
 
-            {/* Últimas Vendas */}
+            {/* Histórico de Vendas e Serviços */}
             <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
               <div className="px-6 py-4 border-b border-[#5A1824]/10 flex items-center justify-between">
-                <h3 className="font-serif font-bold text-lg">Últimos Lançamentos</h3>
+                <h3 className="font-serif font-bold text-lg">
+                  Histórico de Vendas e Serviços ({filteredSales.length})
+                </h3>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
@@ -767,6 +825,7 @@ export default function App() {
                     <tr>
                       <th className="px-4 py-3">Data</th>
                       <th className="px-4 py-3">Cliente</th>
+                      <th className="px-4 py-3">Itens</th>
                       <th className="px-4 py-3">Barbeiro</th>
                       <th className="px-4 py-3">Pagamento</th>
                       <th className="px-4 py-3">Status</th>
@@ -775,12 +834,17 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#5A1824]/10">
-                    {sales.slice(0, 15).map((s) => (
+                    {filteredSales.map((s) => (
                       <tr key={s.id} className="hover:bg-[#FAF6F0]/60">
                         <td className="px-4 py-3 whitespace-nowrap">
                           {s.date} <span className="text-xs text-[#5A1824]/50">{s.time}</span>
                         </td>
                         <td className="px-4 py-3 font-medium">{s.client_name}</td>
+                        <td className="px-4 py-3 text-xs text-[#5A1824]/80 max-w-[200px] truncate">
+                          {Array.isArray(s.items)
+                            ? s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')
+                            : '-'}
+                        </td>
                         <td className="px-4 py-3">{s.barber_name}</td>
                         <td className="px-4 py-3">{s.payment_method}</td>
                         <td className="px-4 py-3">
@@ -815,10 +879,10 @@ export default function App() {
                         </td>
                       </tr>
                     ))}
-                    {sales.length === 0 && (
+                    {filteredSales.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="px-4 py-8 text-center text-[#5A1824]/50">
-                          Nenhuma venda registrada ainda.
+                        <td colSpan={8} className="px-4 py-8 text-center text-[#5A1824]/50">
+                          Nenhuma venda encontrada neste período.
                         </td>
                       </tr>
                     )}
@@ -1265,12 +1329,67 @@ export default function App() {
         {activeTab === 'services' && isAdmin && (
           <div className="space-y-6">
             <div>
-              <h2 className="font-serif text-2xl font-bold">Serviços & Equipe</h2>
+              <h2 className="font-serif text-2xl font-bold">Serviços, Produtos & Equipe</h2>
               <p className="text-sm text-[#5A1824]/70">
-                Gerencie preços, adicione novos serviços/produtos e veja sua equipe.
+                Gerencie preços separados por categoria e ajuste a comissão (%) de cada barbeiro.
               </p>
             </div>
 
+            {/* Edição da Equipe (Comissão) */}
+            <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-4">
+              <h3 className="font-serif font-bold text-lg">Equipe & Comissões</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {barbers.map((b) => {
+                  const inputVal =
+                    editingCommissions[b.id] !== undefined
+                      ? editingCommissions[b.id]
+                      : String(b.commission_rate ?? 50);
+                  return (
+                    <div
+                      key={b.id}
+                      className="p-4 rounded-xl bg-[#FAF6F0] border border-[#C5A059]/30 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h4 className="font-bold text-sm">{b.name}</h4>
+                          <span className="text-[10px] uppercase font-bold text-[#C5A059]">
+                            {b.role === 'admin' ? 'Administrador' : 'Barbeiro'}
+                          </span>
+                        </div>
+                        <span className="text-xs font-bold px-2 py-1 rounded-full bg-white border border-[#C5A059]/30">
+                          {b.commission_rate ?? 50}%
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={inputVal}
+                          onChange={(e) =>
+                            setEditingCommissions((prev) => ({
+                              ...prev,
+                              [b.id]: e.target.value,
+                            }))
+                          }
+                          className="flex-1 px-3 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
+                          placeholder="% comissão"
+                        />
+                        <button
+                          onClick={() => handleUpdateBarberCommission(b.id)}
+                          className="px-3 py-2 rounded-lg bg-[#5A1824] text-[#C5A059] text-xs font-bold hover:brightness-110 flex items-center gap-1"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>Salvar</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Formulário de Novo Serviço / Produto */}
             <form
               onSubmit={handleSaveCatalogItem}
               className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-3"
@@ -1309,40 +1428,87 @@ export default function App() {
               </button>
             </form>
 
-            <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
-                  <tr>
-                    <th className="px-4 py-3">Nome</th>
-                    <th className="px-4 py-3">Categoria</th>
-                    <th className="px-4 py-3 text-right">Preço</th>
-                    <th className="px-4 py-3 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#5A1824]/10">
-                  {catalog.map((item) => (
-                    <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
-                      <td className="px-4 py-3 font-semibold">{item.name}</td>
-                      <td className="px-4 py-3 capitalize">{item.category}</td>
-                      <td className="px-4 py-3 text-right font-bold">{formatCurrency(item.price)}</td>
-                      <td className="px-4 py-3 text-right space-x-1">
-                        <button
-                          onClick={() => handleEditCatalogItem(item)}
-                          className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteCatalogItem(item.id)}
-                          className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
+            {/* Duas tabelas separadas: Serviços e Produtos */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Tabela de Serviços */}
+              <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
+                  Serviços ({catalog.filter((i) => i.category === 'servico').length})
+                </div>
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
+                    <tr>
+                      <th className="px-4 py-3">Nome</th>
+                      <th className="px-4 py-3 text-right">Preço</th>
+                      <th className="px-4 py-3 text-right">Ações</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#5A1824]/10">
+                    {catalog
+                      .filter((i) => i.category === 'servico')
+                      .map((item) => (
+                        <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
+                          <td className="px-4 py-3 font-semibold">{item.name}</td>
+                          <td className="px-4 py-3 text-right font-bold">{formatCurrency(item.price)}</td>
+                          <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                            <button
+                              onClick={() => handleEditCatalogItem(item)}
+                              className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteCatalogItem(item.id)}
+                              className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Tabela de Produtos */}
+              <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
+                  Produtos ({catalog.filter((i) => i.category === 'produto').length})
+                </div>
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
+                    <tr>
+                      <th className="px-4 py-3">Nome</th>
+                      <th className="px-4 py-3 text-right">Preço</th>
+                      <th className="px-4 py-3 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#5A1824]/10">
+                    {catalog
+                      .filter((i) => i.category === 'produto')
+                      .map((item) => (
+                        <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
+                          <td className="px-4 py-3 font-semibold">{item.name}</td>
+                          <td className="px-4 py-3 text-right font-bold">{formatCurrency(item.price)}</td>
+                          <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                            <button
+                              onClick={() => handleEditCatalogItem(item)}
+                              className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteCatalogItem(item.id)}
+                              className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

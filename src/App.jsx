@@ -772,13 +772,38 @@ export default function App() {
 
   const handleSendAppointmentToPDV = async (apt) => {
     setSelectedBarberId(apt.barber_id || currentUser.id);
-    if (apt.client_id) setSelectedClientId(apt.client_id);
+    if (apt.client_id) {
+      setSelectedClientId(apt.client_id);
+    } else {
+      setSelectedClientId('');
+    }
 
+    const aptService = (apt.service_name || '').trim().toLowerCase();
     const matchedService = catalog.find(
-      (i) => i.name.toLowerCase() === (apt.service_name || '').toLowerCase()
+      (i) => (i.name || '').trim().toLowerCase() === aptService
     );
+
     if (matchedService) {
-      setCart([{ ...matchedService, qty: 1 }]);
+      setCart((prev) => {
+        const existing = prev.find((i) => i.id === matchedService.id);
+        if (existing) {
+          return prev.map((i) =>
+            i.id === matchedService.id ? { ...i, qty: i.qty + 1 } : i
+          );
+        }
+        return [...prev, { ...matchedService, qty: 1 }];
+      });
+    } else if (apt.service_name) {
+      setCart((prev) => [
+        ...prev,
+        {
+          id: `apt-${apt.id}`,
+          name: apt.service_name,
+          category: 'servico',
+          price: 0,
+          qty: 1,
+        },
+      ]);
     }
 
     await handleUpdateAppointmentStatus(apt.id, 'concluido');

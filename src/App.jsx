@@ -30,6 +30,7 @@ import {
   Package,
   Truck,
   ArrowRightLeft,
+  Download,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import LoginScreen from './components/LoginScreen';
@@ -60,6 +61,30 @@ const getTodayISO = () => {
 const getCurrentTime = () => {
   const d = new Date();
   return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+};
+
+// Função para exportar dados em formato CSV compatível com Excel (pt-BR)
+const exportToCSV = (filename, headers, rows) => {
+  const escapeCell = (val) => {
+    const str = String(val ?? '').replace(/"/g, '""');
+    return `"${str}"`;
+  };
+  const csvContent =
+    '\uFEFF' +
+    [
+      headers.map(escapeCell).join(';'),
+      ...rows.map((row) => row.map(escapeCell).join(';')),
+    ].join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 };
 
 export default function App() {
@@ -1407,8 +1432,40 @@ export default function App() {
 
             {/* Tabela de Histórico de Vendas e Serviços */}
             <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
-              <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
-                Histórico de Vendas e Serviços ({filteredSales.length})
+              <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base flex flex-wrap items-center justify-between gap-2">
+                <span>Histórico de Vendas e Serviços ({filteredSales.length})</span>
+                <button
+                  onClick={() => {
+                    const headers = [
+                      'Data',
+                      'Hora',
+                      'Barbeiro',
+                      'Cliente',
+                      'Itens',
+                      'Pagamento',
+                      'Status',
+                      'Total (R$)',
+                    ];
+                    const rows = filteredSales.map((s) => [
+                      s.date,
+                      s.time,
+                      s.barber_name,
+                      s.client_name,
+                      Array.isArray(s.items)
+                        ? s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')
+                        : '-',
+                      s.payment_method,
+                      s.status,
+                      Number(s.total || 0).toFixed(2).replace('.', ','),
+                    ]);
+                    exportToCSV('vendas-barbearia-nunes.csv', headers, rows);
+                    showToast('Planilha de vendas exportada!');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#C5A059] text-[#5A1824] text-xs font-sans font-bold flex items-center gap-1.5 hover:brightness-110 transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Exportar Excel</span>
+                </button>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
@@ -1991,7 +2048,7 @@ export default function App() {
             </form>
 
             <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
-              <div className="p-4 border-b border-[#5A1824]/10">
+              <div className="p-4 border-b border-[#5A1824]/10 flex flex-wrap items-center justify-between gap-3">
                 <input
                   type="text"
                   value={clientSearch}
@@ -1999,6 +2056,24 @@ export default function App() {
                   placeholder="Buscar cliente por nome ou telefone..."
                   className="w-full max-w-sm px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
                 />
+                {isAdmin && (
+                  <button
+                    onClick={() => {
+                      const headers = ['Nome', 'Telefone', 'Preferências'];
+                      const rows = filteredClients.map((c) => [
+                        c.name,
+                        c.phone || '',
+                        c.preferences || '',
+                      ]);
+                      exportToCSV('clientes-barbearia-nunes.csv', headers, rows);
+                      showToast('Planilha de clientes exportada!');
+                    }}
+                    className="px-3 py-2 rounded-xl bg-[#5A1824] text-[#C5A059] text-xs font-bold flex items-center gap-1.5 hover:brightness-110 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Exportar Excel</span>
+                  </button>
+                )}
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
@@ -2622,8 +2697,41 @@ export default function App() {
 
             {/* Tabela de Contas */}
             <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
-              <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
-                Histórico de Contas ({supplierBills.length})
+              <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base flex flex-wrap items-center justify-between gap-2">
+                <span>Histórico de Contas ({supplierBills.length})</span>
+                <button
+                  onClick={() => {
+                    const headers = [
+                      'Fornecedor',
+                      'Descrição',
+                      'Vencimento',
+                      'Total (R$)',
+                      'Pago (R$)',
+                      'Restante (R$)',
+                      'Status',
+                    ];
+                    const rows = supplierBills.map((b) => {
+                      const total = Number(b.total_amount || 0);
+                      const paid = Number(b.paid_amount || 0);
+                      const remaining = Math.max(0, total - paid);
+                      return [
+                        b.supplier_name,
+                        b.description || '',
+                        b.due_date || '',
+                        total.toFixed(2).replace('.', ','),
+                        paid.toFixed(2).replace('.', ','),
+                        remaining.toFixed(2).replace('.', ','),
+                        b.status,
+                      ];
+                    });
+                    exportToCSV('fornecedores-barbearia-nunes.csv', headers, rows);
+                    showToast('Planilha de fornecedores exportada!');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#C5A059] text-[#5A1824] text-xs font-sans font-bold flex items-center gap-1.5 hover:brightness-110 transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Exportar Excel</span>
+                </button>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">

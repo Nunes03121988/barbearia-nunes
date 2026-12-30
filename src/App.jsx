@@ -31,6 +31,7 @@ import {
   Truck,
   ArrowRightLeft,
   Download,
+  FileText,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import LoginScreen from './components/LoginScreen';
@@ -109,7 +110,14 @@ export default function App() {
   const [cashMovements, setCashMovements] = useState([]);
   const [appointments, setAppointments] = useState([]);
   const [supplierBills, setSupplierBills] = useState([]);
+  const [barberAdvances, setBarberAdvances] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
+
+  // Estado de Vales / Adiantamentos de Barbeiros
+  const [advBarberId, setAdvBarberId] = useState('');
+  const [advDate, setAdvDate] = useState(getTodayISO());
+  const [advDesc, setAdvDesc] = useState('');
+  const [advAmount, setAdvAmount] = useState('');
 
   // Estado de Contas a Pagar (Fornecedores)
   const [billSupplier, setBillSupplier] = useState('');
@@ -176,6 +184,7 @@ export default function App() {
   const [editingCommissions, setEditingCommissions] = useState({});
   const [editingChemicalCommissions, setEditingChemicalCommissions] = useState({});
   const [editingProductCommissions, setEditingProductCommissions] = useState({});
+  const [editingAllowances, setEditingAllowances] = useState({});
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
@@ -206,6 +215,7 @@ export default function App() {
               commission_rate: 50,
               chemical_commission_rate: 40,
               product_commission_rate: 15,
+              weekly_allowance: 0,
             };
             setCurrentUser(fallbackUser);
             setActiveTab(fallbackUser.role === 'admin' ? 'dashboard' : 'agenda');
@@ -218,6 +228,7 @@ export default function App() {
               commission_rate: profile.commission_rate ?? 50,
               chemical_commission_rate: profile.chemical_commission_rate ?? 40,
               product_commission_rate: profile.product_commission_rate ?? 15,
+              weekly_allowance: profile.weekly_allowance ?? 0,
             };
             setCurrentUser(loggedUser);
             setActiveTab(loggedUser.role === 'admin' ? 'dashboard' : 'agenda');
@@ -240,7 +251,7 @@ export default function App() {
     if (!currentUser) return;
     setLoadingData(true);
     try {
-      const [pRes, catRes, cliRes, sRes, eRes, cmRes, aptRes, sbRes] = await Promise.all([
+      const [pRes, catRes, cliRes, sRes, eRes, cmRes, aptRes, sbRes, advRes] = await Promise.all([
         supabase.from('profiles').select('*').order('name'),
         supabase.from('catalog').select('*').order('category').order('name'),
         supabase.from('clients').select('*').order('name'),
@@ -249,16 +260,19 @@ export default function App() {
         supabase.from('cash_movements').select('*').order('created_at', { ascending: false }),
         supabase.from('appointments').select('*').order('date').order('start_time'),
         supabase.from('supplier_bills').select('*').order('due_date', { ascending: true }),
+        supabase.from('barber_advances').select('*').order('date', { ascending: false }),
       ]);
 
       if (pRes.data && pRes.data.length > 0) {
         setBarbers(pRes.data);
         setSelectedBarberId((prev) => prev || currentUser.id || pRes.data[0].id);
         setAptBarberId((prev) => prev || currentUser.id || pRes.data[0].id);
+        setAdvBarberId((prev) => prev || pRes.data[0].id);
       } else {
         setBarbers([currentUser]);
         setSelectedBarberId(currentUser.id);
         setAptBarberId(currentUser.id);
+        setAdvBarberId(currentUser.id);
       }
 
       if (catRes.data && catRes.data.length > 0) {
@@ -273,6 +287,7 @@ export default function App() {
       setCashMovements(cmRes.data || []);
       setAppointments(aptRes.data || []);
       setSupplierBills(sbRes.data || []);
+      setBarberAdvances(advRes.data || []);
     } catch (err) {
       console.error('Erro ao carregar dados:', err);
       showToast('Erro ao sincronizar com o banco de dados.', 'error');
@@ -326,9 +341,8 @@ export default function App() {
             newApt.status === 'agendado' &&
             newApt.barber_id !== currentUser.id
           ) {
-            // Notifica o Admin quando outro barbeiro realiza um agendamento
-            const barberObj = barbers.find((b) => b.id === newApt.barber_id);
-            const barberName = barberObj?.name || 'um barbeiro';
+            const barberName =
+              barbers.find((b) => b.id === newApt.barber_id)?.name || 'Um barbeiro';
             const msg = `O barbeiro ${barberName} realizou um agendamento: ${newApt.client_name || 'Cliente'} • ${newApt.service_name || 'Serviço'} às ${newApt.start_time}`;
             showToast(msg, 'success');
             setNotifications((prev) => [
@@ -346,37 +360,16 @@ export default function App() {
       )
       .on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'appointments' },
-        (payload) => {
-          const updated = payload.new;
-          if (!updated) return;
-          setAppointments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'DELETE', schema: 'public', table: 'appointments' },
-        (payload) => {
-          const deletedId = payload.old?.id;
-          if (!deletedId) return;
-          setAppointments((prev) => prev.filter((a) => a.id !== deletedId));
-        }
-      )
-      .on(
-        'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'sales' },
         (payload) => {
           const newSale = payload.new;
           if (!newSale) return;
-
           setSales((prev) => {
             if (prev.some((s) => s.id === newSale.id)) return prev;
             return [newSale, ...prev];
           });
-
-          // Notifica o Admin quando outro barbeiro finaliza um atendimento no PDV
           if (currentUser.role === 'admin' && newSale.barber_id !== currentUser.id) {
-            const msg = `Novo atendimento: ${newSale.barber_name || 'Barbeiro'} • ${newSale.client_name || 'Cliente Avulso'} (${formatCurrency(newSale.total)})`;
+            const msg = `Novo atendimento: ${newSale.barber_name || 'Barbeiro'} • ${newSale.client_name || 'Cliente'} (${formatCurrency(newSale.total)})`;
             showToast(msg, 'success');
             setNotifications((prev) => [
               {
@@ -398,49 +391,33 @@ export default function App() {
     };
   }, [currentUser, barbers]);
 
-  // Logout seguro
+  // Logout
   const handleLogout = async () => {
     try {
       await supabase.auth.signOut();
     } catch (err) {
       console.error('Erro ao sair:', err);
-    } finally {
-      setCurrentUser(null);
-      setIsMobileMenuOpen(false);
-      setCart([]);
     }
+    setCurrentUser(null);
+    setCart([]);
+    setNotifications([]);
   };
 
-  // Upload de logo
+  // Upload local do logo
   const handleLogoUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
+    reader.onloadend = () => {
+      const result = reader.result;
       setLogoSrc(result);
       localStorage.setItem('bn_logo', result);
-      showToast('Logo atualizada com sucesso!');
+      showToast('Logo atualizado!');
     };
     reader.readAsDataURL(file);
   };
 
-  // --- Cálculos do PDV ---
-  const subtotal = useMemo(
-    () => cart.reduce((acc, item) => acc + Number(item.price) * item.qty, 0),
-    [cart]
-  );
-
-  const numericDiscount = Number(discountValue) || 0;
-  const discountAmount = useMemo(() => {
-    if (discountType === '%') {
-      return Math.min(subtotal, (subtotal * numericDiscount) / 100);
-    }
-    return Math.min(subtotal, numericDiscount);
-  }, [subtotal, discountType, numericDiscount]);
-
-  const totalSale = Math.max(0, subtotal - discountAmount);
-
+  // --- Funções do PDV ---
   const addToCart = (item) => {
     setCart((prev) => {
       const existing = prev.find((i) => i.id === item.id);
@@ -459,17 +436,21 @@ export default function App() {
     );
   };
 
-  // Finalizar Venda no Supabase
+  const subtotal = cart.reduce((acc, i) => acc + Number(i.price) * i.qty, 0);
+  const numericDiscount = Number(discountValue) || 0;
+  const discountAmount =
+    discountType === '%' ? (subtotal * numericDiscount) / 100 : numericDiscount;
+  const totalSale = Math.max(0, subtotal - discountAmount);
+
   const handleFinishSale = async () => {
     if (cart.length === 0) {
-      showToast('Adicione pelo menos um serviço ou produto.', 'error');
+      showToast('Adicione pelo menos um item na comanda.', 'error');
       return;
     }
-
     const barber = barbers.find((b) => b.id === selectedBarberId) || currentUser;
     const client = clients.find((c) => c.id === selectedClientId);
 
-    const newSalePayload = {
+    const payload = {
       date: getTodayISO(),
       time: getCurrentTime(),
       barber_id: barber.id,
@@ -493,85 +474,304 @@ export default function App() {
     };
 
     try {
-      const { data, error } = await supabase.from('sales').insert([newSalePayload]).select().single();
+      const { data, error } = await supabase.from('sales').insert([payload]).select().single();
       if (error) throw error;
-      setSales((prev) => [data, ...prev]);
 
       // Baixa automática no estoque fechado para produtos vendidos
-      const soldProducts = cart.filter((i) => i.category === 'produto');
-      for (const sp of soldProducts) {
-        const currentItem = catalog.find((c) => c.id === sp.id);
-        if (currentItem) {
-          const newQty = Math.max(0, Number(currentItem.stock_qty || 0) - sp.qty);
-          await supabase.from('catalog').update({ stock_qty: newQty }).eq('id', sp.id);
+      for (const item of cart) {
+        if (item.category === 'produto') {
+          const catalogItem = catalog.find((c) => c.id === item.id);
+          if (catalogItem) {
+            const nextQty = Math.max(0, Number(catalogItem.stock_qty || 0) - item.qty);
+            await supabase.from('catalog').update({ stock_qty: nextQty }).eq('id', item.id);
+            setCatalog((prev) =>
+              prev.map((c) => (c.id === item.id ? { ...c, stock_qty: nextQty } : c))
+            );
+          }
         }
       }
-      if (soldProducts.length > 0) {
-        setCatalog((prev) =>
-          prev.map((c) => {
-            const sp = soldProducts.find((p) => p.id === c.id);
-            if (!sp) return c;
-            return { ...c, stock_qty: Math.max(0, Number(c.stock_qty || 0) - sp.qty) };
-          })
-        );
-      }
 
+      setSales((prev) => (prev.some((s) => s.id === data.id) ? prev : [data, ...prev]));
       setCart([]);
-      setDiscountValue('');
       setSelectedClientId('');
-      showToast('Venda registrada e estoque atualizado!');
+      setDiscountValue('');
+      setSaleStatus('Pago');
+      showToast('Lançamento finalizado com sucesso!');
     } catch (err) {
-      console.error('Erro ao salvar venda:', err);
-      showToast('Erro ao salvar venda no Supabase.', 'error');
+      console.error('Erro ao finalizar venda:', err);
+      showToast('Erro ao salvar lançamento no Supabase.', 'error');
     }
   };
 
-  // Dar baixa em venda pendente
-  const handleMarkAsPaid = async (saleId) => {
+  const handleMarkAsPaid = async (id) => {
     try {
-      const { error } = await supabase.from('sales').update({ status: 'Pago' }).eq('id', saleId);
+      const { error } = await supabase.from('sales').update({ status: 'Pago' }).eq('id', id);
       if (error) throw error;
-      setSales((prev) => prev.map((s) => (s.id === saleId ? { ...s, status: 'Pago' } : s)));
+      setSales((prev) => prev.map((s) => (s.id === id ? { ...s, status: 'Pago' } : s)));
       showToast('Pagamento confirmado!');
     } catch (err) {
-      showToast('Erro ao atualizar pagamento.', 'error');
+      showToast('Erro ao confirmar pagamento.', 'error');
     }
   };
 
-  // Excluir venda
-  const handleDeleteSale = async (saleId) => {
+  const handleDeleteSale = async (id) => {
     try {
-      const { error } = await supabase.from('sales').delete().eq('id', saleId);
+      const { error } = await supabase.from('sales').delete().eq('id', id);
       if (error) throw error;
-      setSales((prev) => prev.filter((s) => s.id !== saleId));
+      setSales((prev) => prev.filter((s) => s.id !== id));
       showToast('Lançamento excluído.');
     } catch (err) {
-      showToast('Erro ao excluir venda.', 'error');
+      showToast('Erro ao excluir lançamento.', 'error');
     }
   };
 
-  // Pagar comissão de um barbeiro
+  // Pagar comissão de um barbeiro (e quitar vales pendentes)
   const handlePayBarberCommission = async (barberId) => {
     const unpaidIds = sales
       .filter((s) => s.barber_id === barberId && s.status === 'Pago' && !s.commission_paid)
       .map((s) => s.id);
-    if (unpaidIds.length === 0) {
-      showToast('Não há comissões pendentes para este barbeiro.', 'error');
+    const pendingAdvIds = barberAdvances
+      .filter((a) => a.barber_id === barberId && !a.settled)
+      .map((a) => a.id);
+
+    if (unpaidIds.length === 0 && pendingAdvIds.length === 0) {
+      showToast('Não há comissões ou vales pendentes para este barbeiro.', 'error');
       return;
     }
     try {
-      const { error } = await supabase
-        .from('sales')
-        .update({ commission_paid: true })
-        .in('id', unpaidIds);
-      if (error) throw error;
-      setSales((prev) =>
-        prev.map((s) => (unpaidIds.includes(s.id) ? { ...s, commission_paid: true } : s))
-      );
-      showToast('Comissões marcadas como pagas!');
+      if (unpaidIds.length > 0) {
+        const { error } = await supabase
+          .from('sales')
+          .update({ commission_paid: true })
+          .in('id', unpaidIds);
+        if (error) throw error;
+        setSales((prev) =>
+          prev.map((s) => (unpaidIds.includes(s.id) ? { ...s, commission_paid: true } : s))
+        );
+      }
+      if (pendingAdvIds.length > 0) {
+        const { error: advErr } = await supabase
+          .from('barber_advances')
+          .update({ settled: true })
+          .in('id', pendingAdvIds);
+        if (advErr) throw advErr;
+        setBarberAdvances((prev) =>
+          prev.map((a) => (pendingAdvIds.includes(a.id) ? { ...a, settled: true } : a))
+        );
+      }
+      showToast('Comissões e vales marcados como quitados!');
     } catch (err) {
       showToast('Erro ao baixar comissões.', 'error');
     }
+  };
+
+  // --- Vales / Adiantamentos ---
+  const handleAddBarberAdvance = async (e) => {
+    e.preventDefault();
+    const amount = Number(String(advAmount).replace(',', '.'));
+    const barberId = advBarberId || barbers[0]?.id;
+    if (!barberId || isNaN(amount) || amount <= 0) {
+      showToast('Informe um barbeiro e um valor válido para o vale.', 'error');
+      return;
+    }
+    try {
+      const { data, error } = await supabase
+        .from('barber_advances')
+        .insert([
+          {
+            barber_id: barberId,
+            date: advDate || getTodayISO(),
+            description: advDesc.trim() || 'Vale / Adiantamento',
+            amount,
+            settled: false,
+          },
+        ])
+        .select()
+        .single();
+      if (error) throw error;
+      setBarberAdvances((prev) => [data, ...prev]);
+      setAdvDesc('');
+      setAdvAmount('');
+      showToast('Vale registrado com sucesso!');
+    } catch (err) {
+      showToast(`Erro ao registrar vale: ${err?.message || 'verifique a tabela barber_advances'}`, 'error');
+    }
+  };
+
+  const handleDeleteBarberAdvance = async (id) => {
+    try {
+      const { error } = await supabase.from('barber_advances').delete().eq('id', id);
+      if (error) throw error;
+      setBarberAdvances((prev) => prev.filter((a) => a.id !== id));
+      showToast('Vale removido.');
+    } catch (err) {
+      showToast('Erro ao remover vale.', 'error');
+    }
+  };
+
+  // --- Gerar PDF (Recibo / Demonstrativo Semanal do Barbeiro) ---
+  const handleGenerateBarberPDF = (barber) => {
+    const serviceRate = Number(barber.commission_rate ?? 50);
+    const chemicalRate = Number(barber.chemical_commission_rate ?? 40);
+    const productRate = Number(barber.product_commission_rate ?? 15);
+    const allowance = Number(barber.weekly_allowance ?? 0);
+
+    const unpaidSales = sales.filter(
+      (s) => s.barber_id === barber.id && s.status === 'Pago' && !s.commission_paid
+    );
+    const pendingAdvs = barberAdvances.filter(
+      (a) => a.barber_id === barber.id && !a.settled
+    );
+
+    let serviceTotal = 0;
+    let chemicalTotal = 0;
+    let productTotal = 0;
+
+    const salesRowsHtml = unpaidSales
+      .map((s) => {
+        const items = Array.isArray(s.items) ? s.items : [];
+        const saleSubtotal =
+          Number(s.subtotal) || items.reduce((acc, i) => acc + Number(i.price) * i.qty, 0);
+        const discountRatio = saleSubtotal > 0 ? Number(s.total) / saleSubtotal : 1;
+
+        let saleComm = 0;
+        items.forEach((i) => {
+          const itemNet = Number(i.price) * i.qty * discountRatio;
+          if (i.category === 'produto') {
+            productTotal += itemNet;
+            saleComm += (itemNet * productRate) / 100;
+          } else if (i.category === 'quimica') {
+            chemicalTotal += itemNet;
+            saleComm += (itemNet * chemicalRate) / 100;
+          } else {
+            serviceTotal += itemNet;
+            saleComm += (itemNet * serviceRate) / 100;
+          }
+        });
+
+        const itemsText = items.map((i) => `${i.qty}x ${i.name}`).join(', ') || '-';
+        return `
+          <tr>
+            <td>${s.date} ${s.time || ''}</td>
+            <td>${s.client_name || 'Cliente Avulso'}</td>
+            <td>${itemsText}</td>
+            <td style="text-align:right">${formatCurrency(s.total)}</td>
+            <td style="text-align:right;font-weight:bold">${formatCurrency(saleComm)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const advRowsHtml = pendingAdvs
+      .map(
+        (a) => `
+          <tr>
+            <td>${a.date}</td>
+            <td>${a.description || 'Vale / Adiantamento'}</td>
+            <td style="text-align:right;color:#b91c1c;font-weight:bold">-${formatCurrency(a.amount)}</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    const serviceComm = (serviceTotal * serviceRate) / 100;
+    const chemicalComm = (chemicalTotal * chemicalRate) / 100;
+    const productComm = (productTotal * productRate) / 100;
+    const totalComm = serviceComm + chemicalComm + productComm;
+    const totalAdv = pendingAdvs.reduce((acc, a) => acc + Number(a.amount || 0), 0);
+    const netPayable = totalComm + allowance - totalAdv;
+
+    const printWindow = window.open('', '_blank', 'width=900,height=700');
+    if (!printWindow) {
+      showToast('Permita pop-ups no navegador para gerar o PDF.', 'error');
+      return;
+    }
+
+    printWindow.document.write(`
+      <!DOCTYPE html>
+      <html lang="pt-BR">
+      <head>
+        <meta charset="UTF-8" />
+        <title>Fechamento Semanal - ${barber.name} - Barbearia Nunes</title>
+        <style>
+          body { font-family: Arial, sans-serif; color: #2b181c; padding: 28px; max-width: 820px; margin: 0 auto; }
+          .header { border-bottom: 3px solid #5A1824; padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-end; }
+          .header h1 { margin: 0; color: #5A1824; font-size: 24px; }
+          .header p { margin: 4px 0 0; font-size: 12px; color: #666; }
+          h2 { font-size: 14px; color: #5A1824; text-transform: uppercase; margin: 20px 0 8px; border-left: 4px solid #C5A059; padding-left: 8px; }
+          table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 14px; }
+          th, td { border: 1px solid #e5d8c8; padding: 8px; text-align: left; }
+          th { background: #FAF6F0; color: #5A1824; }
+          .summary { background: #FAF6F0; border: 1px solid #C5A059; border-radius: 8px; padding: 14px; margin-top: 16px; }
+          .summary-row { display: flex; justify-content: space-between; padding: 4px 0; font-size: 13px; }
+          .summary-total { border-top: 2px solid #5A1824; margin-top: 8px; padding-top: 8px; font-size: 18px; font-weight: bold; color: #5A1824; }
+          .sign { margin-top: 40px; display: flex; justify-content: space-between; gap: 40px; font-size: 12px; }
+          .sign div { flex: 1; border-top: 1px solid #333; text-align: center; padding-top: 6px; }
+          .btn-print { background: #5A1824; color: #C5A059; border: none; padding: 10px 18px; font-weight: bold; border-radius: 6px; cursor: pointer; margin-bottom: 16px; }
+          @media print { .btn-print { display: none; } body { padding: 0; } }
+        </style>
+      </head>
+      <body>
+        <button class="btn-print" onclick="window.print()">Salvar como PDF / Imprimir</button>
+        <div class="header">
+          <div>
+            <h1>Barbearia Nunes</h1>
+            <p>Demonstrativo Semanal de Comissões e Pagamento</p>
+          </div>
+          <div style="text-align:right;font-size:12px;">
+            <strong>Barbeiro:</strong> ${barber.name}<br/>
+            <strong>Emissão:</strong> ${getTodayISO()} às ${getCurrentTime()}
+          </div>
+        </div>
+
+        <h2>Atendimentos Realizados (${unpaidSales.length})</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Data / Hora</th>
+              <th>Cliente</th>
+              <th>Serviços / Produtos</th>
+              <th style="text-align:right">Valor Venda</th>
+              <th style="text-align:right">Comissão</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${salesRowsHtml || '<tr><td colspan="5" style="text-align:center;color:#777">Nenhum atendimento pendente.</td></tr>'}
+          </tbody>
+        </table>
+
+        <h2>Vales / Adiantamentos Descontados (${pendingAdvs.length})</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Data</th>
+              <th>Descrição</th>
+              <th style="text-align:right">Valor</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${advRowsHtml || '<tr><td colspan="3" style="text-align:center;color:#777">Nenhum vale pendente.</td></tr>'}
+          </tbody>
+        </table>
+
+        <div class="summary">
+          <div class="summary-row"><span>Comissão Serviços (${serviceRate}%)</span><span>${formatCurrency(serviceComm)}</span></div>
+          <div class="summary-row"><span>Comissão Química (${chemicalRate}%)</span><span>${formatCurrency(chemicalComm)}</span></div>
+          <div class="summary-row"><span>Comissão Produtos (${productRate}%)</span><span>${formatCurrency(productComm)}</span></div>
+          <div class="summary-row"><strong>Subtotal Comissões</strong><strong>${formatCurrency(totalComm)}</strong></div>
+          <div class="summary-row" style="color:#047857"><span>(+) Ajuda de Custo Semanal</span><span>${formatCurrency(allowance)}</span></div>
+          <div class="summary-row" style="color:#b91c1c"><span>(-) Vales / Adiantamentos</span><span>-${formatCurrency(totalAdv)}</span></div>
+          <div class="summary-row summary-total"><span>TOTAL LÍQUIDO A PAGAR</span><span>${formatCurrency(netPayable)}</span></div>
+        </div>
+
+        <div class="sign">
+          <div>Barbearia Nunes (Admin)</div>
+          <div>${barber.name}</div>
+        </div>
+      </body>
+      </html>
+    `);
+    printWindow.document.close();
   };
 
   // --- Clientes (CRM) ---
@@ -895,6 +1095,13 @@ export default function App() {
         ? editingProductCommissions[barberId]
         : (barber?.product_commission_rate ?? 15)
     );
+    const weeklyAllowance = Number(
+      String(
+        editingAllowances[barberId] !== undefined
+          ? editingAllowances[barberId]
+          : (barber?.weekly_allowance ?? 0)
+      ).replace(',', '.')
+    );
 
     if (
       isNaN(serviceRate) ||
@@ -905,9 +1112,11 @@ export default function App() {
       chemicalRate > 100 ||
       isNaN(productRate) ||
       productRate < 0 ||
-      productRate > 100
+      productRate > 100 ||
+      isNaN(weeklyAllowance) ||
+      weeklyAllowance < 0
     ) {
-      showToast('Informe comissões válidas entre 0% e 100%.', 'error');
+      showToast('Informe comissões válidas (0% a 100%) e ajuda de custo válida.', 'error');
       return;
     }
 
@@ -918,6 +1127,7 @@ export default function App() {
           commission_rate: serviceRate,
           chemical_commission_rate: chemicalRate,
           product_commission_rate: productRate,
+          weekly_allowance: weeklyAllowance,
         })
         .eq('id', barberId);
       if (error) throw error;
@@ -929,11 +1139,12 @@ export default function App() {
                 commission_rate: serviceRate,
                 chemical_commission_rate: chemicalRate,
                 product_commission_rate: productRate,
+                weekly_allowance: weeklyAllowance,
               }
             : b
         )
       );
-      showToast('Comissões de serviço, química e produto atualizadas!');
+      showToast('Comissões e ajuda de custo atualizadas!');
     } catch (err) {
       console.error('Erro ao atualizar comissão:', err);
       showToast('Erro ao atualizar comissão no Supabase.', 'error');
@@ -2232,16 +2443,125 @@ export default function App() {
               </form>
             </div>
 
+            {/* Lançamento de Vales / Adiantamentos */}
             <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-4">
-              <h3 className="font-serif font-bold text-lg">Comissões Pendentes</h3>
+              <h3 className="font-serif font-bold text-lg">Vales / Adiantamentos da Equipe</h3>
+              <form
+                onSubmit={handleAddBarberAdvance}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3"
+              >
+                <select
+                  value={advBarberId}
+                  onChange={(e) => setAdvBarberId(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                >
+                  {barbers.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="date"
+                  value={advDate}
+                  onChange={(e) => setAdvDate(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+                <input
+                  type="text"
+                  value={advDesc}
+                  onChange={(e) => setAdvDesc(e.target.value)}
+                  placeholder="Motivo (ex: Vale almoço)"
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={advAmount}
+                  onChange={(e) => setAdvAmount(e.target.value)}
+                  placeholder="Valor (R$)"
+                  className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2.5 rounded-xl bg-amber-700 text-white font-bold text-sm hover:bg-amber-800"
+                >
+                  + Lançar Vale
+                </button>
+              </form>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
+                    <tr>
+                      <th className="px-4 py-2.5">Data</th>
+                      <th className="px-4 py-2.5">Barbeiro</th>
+                      <th className="px-4 py-2.5">Descrição</th>
+                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5 text-right">Valor</th>
+                      <th className="px-4 py-2.5 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#5A1824]/10">
+                    {barberAdvances.slice(0, 15).map((adv) => {
+                      const bName = barbers.find((b) => b.id === adv.barber_id)?.name || '-';
+                      return (
+                        <tr key={adv.id} className="hover:bg-[#FAF6F0]/60">
+                          <td className="px-4 py-2.5 text-xs">{adv.date}</td>
+                          <td className="px-4 py-2.5 font-semibold">{bName}</td>
+                          <td className="px-4 py-2.5 text-xs">{adv.description || '-'}</td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                adv.settled
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {adv.settled ? 'Descontado' : 'Pendente'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-bold text-rose-700">
+                            {formatCurrency(adv.amount)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              onClick={() => handleDeleteBarberAdvance(adv.id)}
+                              className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {barberAdvances.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-4 text-center text-xs text-[#5A1824]/50">
+                          Nenhum vale registrado.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl p-5 border border-[#C5A059]/30 shadow-sm space-y-4">
+              <h3 className="font-serif font-bold text-lg">Fechamento Semanal & Comissões Pendentes</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {barbers.map((b) => {
                   const serviceRate = Number(b.commission_rate ?? 50);
                   const chemicalRate = Number(b.chemical_commission_rate ?? 40);
                   const productRate = Number(b.product_commission_rate ?? 15);
+                  const weeklyAllowance = Number(b.weekly_allowance ?? 0);
                   const unpaidSales = sales.filter(
                     (s) => s.barber_id === b.id && s.status === 'Pago' && !s.commission_paid
                   );
+                  const pendingAdvsTotal = barberAdvances
+                    .filter((a) => a.barber_id === b.id && !a.settled)
+                    .reduce((acc, a) => acc + Number(a.amount || 0), 0);
 
                   let serviceTotal = 0;
                   let chemicalTotal = 0;
@@ -2270,15 +2590,16 @@ export default function App() {
                   const chemicalComm = (chemicalTotal * chemicalRate) / 100;
                   const productComm = (productTotal * productRate) / 100;
                   const commValue = serviceComm + chemicalComm + productComm;
+                  const netPayable = commValue + weeklyAllowance - pendingAdvsTotal;
 
                   return (
                     <div
                       key={b.id}
                       className="p-4 rounded-xl bg-[#FAF6F0] border border-[#C5A059]/30 flex flex-col justify-between gap-3"
                     >
-                      <div>
+                      <div className="space-y-0.5">
                         <h4 className="font-bold">{b.name}</h4>
-                        <p className="text-xs text-[#5A1824]/70 mt-0.5">
+                        <p className="text-xs text-[#5A1824]/70">
                           Serviços ({serviceRate}%): {formatCurrency(serviceComm)}
                         </p>
                         <p className="text-xs text-[#5A1824]/70">
@@ -2287,14 +2608,38 @@ export default function App() {
                         <p className="text-xs text-[#5A1824]/70">
                           Produtos ({productRate}%): {formatCurrency(productComm)}
                         </p>
-                        <p className="text-xl font-bold mt-1.5">{formatCurrency(commValue)}</p>
+                        {weeklyAllowance > 0 && (
+                          <p className="text-xs font-semibold text-emerald-700">
+                            (+) Ajuda de Custo: {formatCurrency(weeklyAllowance)}
+                          </p>
+                        )}
+                        {pendingAdvsTotal > 0 && (
+                          <p className="text-xs font-semibold text-rose-700">
+                            (-) Vales Pendentes: -{formatCurrency(pendingAdvsTotal)}
+                          </p>
+                        )}
+                        <div className="pt-1.5 mt-1.5 border-t border-[#5A1824]/15">
+                          <span className="text-[10px] uppercase font-bold text-[#5A1824]/60">
+                            Valor Líquido a Pagar
+                          </span>
+                          <p className="text-xl font-bold">{formatCurrency(netPayable)}</p>
+                        </div>
                       </div>
-                      <button
-                        onClick={() => handlePayBarberCommission(b.id)}
-                        className="w-full py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800"
-                      >
-                        Marcar como Paga
-                      </button>
+                      <div className="flex flex-col gap-2">
+                        <button
+                          onClick={() => handleGenerateBarberPDF(b)}
+                          className="w-full py-2 rounded-lg bg-[#5A1824] text-[#C5A059] text-xs font-bold hover:brightness-110 flex items-center justify-center gap-1.5"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Gerar PDF / Recibo</span>
+                        </button>
+                        <button
+                          onClick={() => handlePayBarberCommission(b.id)}
+                          className="w-full py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800"
+                        >
+                          Marcar como Paga
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -2329,6 +2674,10 @@ export default function App() {
                     editingProductCommissions[b.id] !== undefined
                       ? editingProductCommissions[b.id]
                       : String(b.product_commission_rate ?? 15);
+                  const allowanceInputVal =
+                    editingAllowances[b.id] !== undefined
+                      ? editingAllowances[b.id]
+                      : String(b.weekly_allowance ?? 0);
                   return (
                     <div
                       key={b.id}
@@ -2400,6 +2749,25 @@ export default function App() {
                             className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
                           />
                         </div>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-[#5A1824]/60 mb-1">
+                          Ajuda de Custo Semanal (R$)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={allowanceInputVal}
+                          onChange={(e) =>
+                            setEditingAllowances((prev) => ({
+                              ...prev,
+                              [b.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Ex: 100"
+                          className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
+                        />
                       </div>
                       <button
                         onClick={() => handleUpdateBarberCommission(b.id)}

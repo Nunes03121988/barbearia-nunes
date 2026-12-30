@@ -174,6 +174,7 @@ export default function App() {
 
   // Estado de edição de comissão da equipe
   const [editingCommissions, setEditingCommissions] = useState({});
+  const [editingChemicalCommissions, setEditingChemicalCommissions] = useState({});
   const [editingProductCommissions, setEditingProductCommissions] = useState({});
 
   const showToast = (message, type = 'success') => {
@@ -203,6 +204,7 @@ export default function App() {
               name: isOwner ? 'Henrique' : user.email.split('@')[0],
               role: isOwner ? 'admin' : 'barber',
               commission_rate: 50,
+              chemical_commission_rate: 40,
               product_commission_rate: 15,
             };
             setCurrentUser(fallbackUser);
@@ -214,6 +216,7 @@ export default function App() {
               name: profile.name,
               role: profile.role,
               commission_rate: profile.commission_rate ?? 50,
+              chemical_commission_rate: profile.chemical_commission_rate ?? 40,
               product_commission_rate: profile.product_commission_rate ?? 15,
             };
             setCurrentUser(loggedUser);
@@ -670,9 +673,10 @@ export default function App() {
     e.preventDefault();
     const price = itemCategory === 'insumo' ? 0 : Number(itemPrice || 0);
     const cost_price = Number(itemCostPrice || 0);
-    const stock_qty = itemCategory === 'servico' ? 0 : Number(itemStockQty || 0);
-    const min_stock = itemCategory === 'servico' ? 0 : Number(itemMinStock || 0);
-    const in_use_qty = itemCategory === 'servico' ? 0 : Number(itemInUseQty || 0);
+    const isStockItem = itemCategory === 'produto' || itemCategory === 'insumo';
+    const stock_qty = isStockItem ? Number(itemStockQty || 0) : 0;
+    const min_stock = isStockItem ? Number(itemMinStock || 0) : 0;
+    const in_use_qty = isStockItem ? Number(itemInUseQty || 0) : 0;
 
     if (!itemName.trim()) return;
     if (itemCategory !== 'insumo' && !price) return;
@@ -881,6 +885,11 @@ export default function App() {
         ? editingCommissions[barberId]
         : (barber?.commission_rate ?? 50)
     );
+    const chemicalRate = Number(
+      editingChemicalCommissions[barberId] !== undefined
+        ? editingChemicalCommissions[barberId]
+        : (barber?.chemical_commission_rate ?? 40)
+    );
     const productRate = Number(
       editingProductCommissions[barberId] !== undefined
         ? editingProductCommissions[barberId]
@@ -891,6 +900,9 @@ export default function App() {
       isNaN(serviceRate) ||
       serviceRate < 0 ||
       serviceRate > 100 ||
+      isNaN(chemicalRate) ||
+      chemicalRate < 0 ||
+      chemicalRate > 100 ||
       isNaN(productRate) ||
       productRate < 0 ||
       productRate > 100
@@ -904,6 +916,7 @@ export default function App() {
         .from('profiles')
         .update({
           commission_rate: serviceRate,
+          chemical_commission_rate: chemicalRate,
           product_commission_rate: productRate,
         })
         .eq('id', barberId);
@@ -911,11 +924,16 @@ export default function App() {
       setBarbers((prev) =>
         prev.map((b) =>
           b.id === barberId
-            ? { ...b, commission_rate: serviceRate, product_commission_rate: productRate }
+            ? {
+                ...b,
+                commission_rate: serviceRate,
+                chemical_commission_rate: chemicalRate,
+                product_commission_rate: productRate,
+              }
             : b
         )
       );
-      showToast('Comissões de serviço e produto atualizadas!');
+      showToast('Comissões de serviço, química e produto atualizadas!');
     } catch (err) {
       console.error('Erro ao atualizar comissão:', err);
       showToast('Erro ao atualizar comissão no Supabase.', 'error');
@@ -1675,9 +1693,10 @@ export default function App() {
                     >
                       <option value="">Selecione o serviço</option>
                       {catalog
-                        .filter((i) => i.category === 'servico')
+                        .filter((i) => i.category === 'servico' || i.category === 'quimica')
                         .map((s) => (
                           <option key={s.id} value={s.name}>
+                            {s.category === 'quimica' ? '[Química] ' : ''}
                             {s.name} ({formatCurrency(s.price)})
                           </option>
                         ))}
@@ -1814,6 +1833,7 @@ export default function App() {
                   {[
                     { id: 'todos', label: 'Todos' },
                     { id: 'servico', label: 'Serviços' },
+                    { id: 'quimica', label: 'Química' },
                     { id: 'produto', label: 'Produtos' },
                   ].map((cat) => (
                     <button
@@ -1840,7 +1860,11 @@ export default function App() {
                   >
                     <div>
                       <span className="text-[10px] font-bold uppercase tracking-wider text-[#C5A059]">
-                        {item.category === 'servico' ? 'Serviço' : 'Produto'}
+                        {item.category === 'servico'
+                          ? 'Serviço'
+                          : item.category === 'quimica'
+                          ? 'Proc. Químico'
+                          : 'Produto'}
                       </span>
                       <h4 className="font-bold text-sm mt-1">{item.name}</h4>
                       {item.category === 'produto' && (
@@ -2213,12 +2237,14 @@ export default function App() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {barbers.map((b) => {
                   const serviceRate = Number(b.commission_rate ?? 50);
+                  const chemicalRate = Number(b.chemical_commission_rate ?? 40);
                   const productRate = Number(b.product_commission_rate ?? 15);
                   const unpaidSales = sales.filter(
                     (s) => s.barber_id === b.id && s.status === 'Pago' && !s.commission_paid
                   );
 
                   let serviceTotal = 0;
+                  let chemicalTotal = 0;
                   let productTotal = 0;
                   unpaidSales.forEach((s) => {
                     const items = Array.isArray(s.items) ? s.items : [];
@@ -2232,6 +2258,8 @@ export default function App() {
                       const itemNet = Number(i.price) * i.qty * discountRatio;
                       if (i.category === 'produto') {
                         productTotal += itemNet;
+                      } else if (i.category === 'quimica') {
+                        chemicalTotal += itemNet;
                       } else {
                         serviceTotal += itemNet;
                       }
@@ -2239,8 +2267,9 @@ export default function App() {
                   });
 
                   const serviceComm = (serviceTotal * serviceRate) / 100;
+                  const chemicalComm = (chemicalTotal * chemicalRate) / 100;
                   const productComm = (productTotal * productRate) / 100;
-                  const commValue = serviceComm + productComm;
+                  const commValue = serviceComm + chemicalComm + productComm;
 
                   return (
                     <div
@@ -2251,6 +2280,9 @@ export default function App() {
                         <h4 className="font-bold">{b.name}</h4>
                         <p className="text-xs text-[#5A1824]/70 mt-0.5">
                           Serviços ({serviceRate}%): {formatCurrency(serviceComm)}
+                        </p>
+                        <p className="text-xs text-[#5A1824]/70">
+                          Química ({chemicalRate}%): {formatCurrency(chemicalComm)}
                         </p>
                         <p className="text-xs text-[#5A1824]/70">
                           Produtos ({productRate}%): {formatCurrency(productComm)}
@@ -2289,6 +2321,10 @@ export default function App() {
                     editingCommissions[b.id] !== undefined
                       ? editingCommissions[b.id]
                       : String(b.commission_rate ?? 50);
+                  const chemicalInputVal =
+                    editingChemicalCommissions[b.id] !== undefined
+                      ? editingChemicalCommissions[b.id]
+                      : String(b.chemical_commission_rate ?? 40);
                   const productInputVal =
                     editingProductCommissions[b.id] !== undefined
                       ? editingProductCommissions[b.id]
@@ -2298,18 +2334,18 @@ export default function App() {
                       key={b.id}
                       className="p-4 rounded-xl bg-[#FAF6F0] border border-[#C5A059]/30 space-y-3"
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <div>
                           <h4 className="font-bold text-sm">{b.name}</h4>
                           <span className="text-[10px] uppercase font-bold text-[#C5A059]">
                             {b.role === 'admin' ? 'Administrador' : 'Barbeiro'}
                           </span>
                         </div>
-                        <span className="text-[11px] font-bold px-2 py-1 rounded-full bg-white border border-[#C5A059]/30">
-                          S: {b.commission_rate ?? 50}% | P: {b.product_commission_rate ?? 15}%
+                        <span className="text-[10px] font-bold px-2 py-1 rounded-full bg-white border border-[#C5A059]/30">
+                          S:{b.commission_rate ?? 50}% | Q:{b.chemical_commission_rate ?? 40}% | P:{b.product_commission_rate ?? 15}%
                         </span>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-3 gap-2">
                         <div>
                           <label className="block text-[10px] font-bold uppercase text-[#5A1824]/60 mb-1">
                             Serviços (%)
@@ -2325,7 +2361,25 @@ export default function App() {
                                 [b.id]: e.target.value,
                               }))
                             }
-                            className="w-full px-3 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
+                            className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-[#5A1824]/60 mb-1">
+                            Química (%)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={chemicalInputVal}
+                            onChange={(e) =>
+                              setEditingChemicalCommissions((prev) => ({
+                                ...prev,
+                                [b.id]: e.target.value,
+                              }))
+                            }
+                            className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
                           />
                         </div>
                         <div>
@@ -2343,7 +2397,7 @@ export default function App() {
                                 [b.id]: e.target.value,
                               }))
                             }
-                            className="w-full px-3 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
+                            className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#5A1824]/20 text-sm"
                           />
                         </div>
                       </div>
@@ -2382,6 +2436,7 @@ export default function App() {
                   className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
                 >
                   <option value="servico">Serviço</option>
+                  <option value="quimica">Procedimento Químico</option>
                   <option value="produto">Produto (Venda + Uso)</option>
                   <option value="insumo">Insumo (Só Uso Interno)</option>
                 </select>
@@ -2396,7 +2451,7 @@ export default function App() {
                     className="px-3 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#5A1824]/20 text-sm"
                   />
                 )}
-                {itemCategory !== 'servico' && (
+                {(itemCategory === 'produto' || itemCategory === 'insumo') && (
                   <>
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-[#5A1824]/70 mb-1">
@@ -2465,23 +2520,35 @@ export default function App() {
             <div className="grid grid-cols-1 gap-6">
               <div className="bg-white rounded-2xl border border-[#C5A059]/30 shadow-sm overflow-hidden">
                 <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base">
-                  Serviços ({catalog.filter((i) => i.category === 'servico').length})
+                  Serviços & Procedimentos Químicos ({catalog.filter((i) => i.category === 'servico' || i.category === 'quimica').length})
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm text-left">
                     <thead className="bg-[#FAF6F0] text-xs uppercase text-[#5A1824]/70">
                       <tr>
                         <th className="px-4 py-3">Nome</th>
+                        <th className="px-4 py-3">Tipo</th>
                         <th className="px-4 py-3 text-right">Preço</th>
                         <th className="px-4 py-3 text-right">Ações</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#5A1824]/10">
                       {catalog
-                        .filter((i) => i.category === 'servico')
+                        .filter((i) => i.category === 'servico' || i.category === 'quimica')
                         .map((item) => (
                           <tr key={item.id} className="hover:bg-[#FAF6F0]/60">
                             <td className="px-4 py-3 font-semibold">{item.name}</td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                  item.category === 'quimica'
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : 'bg-[#FAF6F0] text-[#5A1824]'
+                                }`}
+                              >
+                                {item.category === 'quimica' ? 'Química' : 'Serviço'}
+                              </span>
+                            </td>
                             <td className="px-4 py-3 text-right font-bold">{formatCurrency(item.price)}</td>
                             <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
                               <button
@@ -2508,7 +2575,7 @@ export default function App() {
                 <div className="px-5 py-3.5 bg-[#5A1824] text-[#C5A059] font-serif font-bold text-base flex items-center gap-2">
                   <Package className="w-4 h-4" />
                   <span>
-                    Estoque: Produtos & Insumos ({catalog.filter((i) => i.category !== 'servico').length})
+                    Estoque: Produtos & Insumos ({catalog.filter((i) => i.category === 'produto' || i.category === 'insumo').length})
                   </span>
                 </div>
                 <div className="overflow-x-auto">
@@ -2526,7 +2593,7 @@ export default function App() {
                     </thead>
                     <tbody className="divide-y divide-[#5A1824]/10">
                       {catalog
-                        .filter((i) => i.category !== 'servico')
+                        .filter((i) => i.category === 'produto' || i.category === 'insumo')
                         .map((item) => {
                           const closed = Number(item.stock_qty || 0);
                           const inUse = Number(item.in_use_qty || 0);
